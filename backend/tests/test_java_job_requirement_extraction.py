@@ -247,8 +247,7 @@ class JavaJobRequirementExtractionTests(unittest.TestCase):
             requirements, excluded = extract_job_criteria(job_text)
 
         language_groups = [item for item in requirements if item["group_key"] == "language"]
-        self.assertEqual(len(language_groups), 1)
-        self.assertEqual(
+        self.assertEqual(len(language_groups), 1)        self.assertEqual(
             language_groups[0]["source_statements"],
             ["Strong written and verbal English communication skills."],
         )
@@ -310,6 +309,38 @@ class JavaJobRequirementExtractionTests(unittest.TestCase):
                 "Faculty of Computer Science Iasi\n"
                 "Alexandru Ioan Cuza University\n"
                 "October 2021 – July 2025"
+            ),
+            "evidence_type": "experience_context",
+        }
+
+        status, reason, points = _assess_evidence(requirement, evidence, 0.80)
+
+        self.assertEqual(status, "Partial Match")
+        self.assertEqual(reason, "contextual_transferable_evidence")
+        self.assertEqual(points, 50.0)
+
+    def test_completed_computer_science_faculty_uses_its_own_date_range(self):
+        requirement = {
+            "requirement": (
+                "Bachelor's degree in Computer Science, Engineering, Mathematics, or a related field."
+            ),
+            "category": "qualification",
+            "criterion_type": "qualification",
+            "priority": "preferred",
+            "group_key": "standalone:bachelor degree",
+            "entities": [],
+        }
+        evidence = {
+            "label": "CV context excerpt",
+            "quote": (
+                "Master's in Software Development and Business Information Systems, FEAA, "
+                "October 2025 – Present\\n"
+                "Faculty of Computer Science Iasi, UAIC, October 2021 – July 2025"
+            ),
+            "text": (
+                "Master's in Software Development and Business Information Systems, FEAA, "
+                "October 2025 – Present\\n"
+                "Faculty of Computer Science Iasi, UAIC, October 2021 – July 2025"
             ),
             "evidence_type": "experience_context",
         }
