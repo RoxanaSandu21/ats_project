@@ -110,9 +110,17 @@ class JavaJobRequirementExtractionTests(unittest.TestCase):
         }
         evidence = {
             "label": "CV context excerpt",
-            "quote": "Bachelor of Science in Computer Science",
-            "text": "Bachelor of Science in Computer Science",
-            "evidence_type": "context",
+            "quote": (
+                "Bachelor of Science in Computer Science\\n"
+                "Alexandru Ioan Cuza University\\n"
+                "September 2018 – July 2021"
+            ),
+            "text": (
+                "Bachelor of Science in Computer Science\\n"
+                "Alexandru Ioan Cuza University\\n"
+                "September 2018 – July 2021"
+            ),
+            "evidence_type": "experience_context",
         }
 
         status, reason, points = _assess_evidence(requirement, evidence, 0.775)
@@ -250,6 +258,95 @@ class JavaJobRequirementExtractionTests(unittest.TestCase):
         self.assertFalse(any(item == "Qualifications" for item in requirement_texts))
         self.assertFalse(any(item == "Experience:" for item in requirement_texts))
 
+
+
+    def test_bachelor_degree_with_present_end_date_is_only_partial(self):
+        requirement = {
+            "requirement": "Bachelor's degree in Computer Science, Engineering, Mathematics, or a related field.",
+            "category": "qualification",
+            "criterion_type": "qualification",
+            "priority": "preferred",
+            "group_key": "standalone:bachelor degree",
+            "entities": [],
+        }
+        evidence = {
+            "label": "CV context excerpt",
+            "quote": (
+                "Faculty of Mathematics and Computer Science, Alexandru Ioan Cuza University\n"
+                "October 2021 – Present\n"
+                "Bachelor of Science in Mathematics and Computer Science"
+            ),
+            "text": (
+                "Faculty of Mathematics and Computer Science, Alexandru Ioan Cuza University\n"
+                "October 2021 – Present\n"
+                "Bachelor of Science in Mathematics and Computer Science"
+            ),
+            "evidence_type": "experience_context",
+        }
+
+        status, reason, points = _assess_evidence(requirement, evidence, 0.90)
+
+        self.assertEqual(status, "Partial Match")
+        self.assertEqual(reason, "contextual_transferable_evidence")
+        self.assertEqual(points, 50.0)
+
+    def test_completed_computer_science_faculty_without_degree_title_is_partial(self):
+        requirement = {
+            "requirement": "Bachelor's degree in Computer Science, Engineering, Mathematics, or a related field.",
+            "category": "qualification",
+            "criterion_type": "qualification",
+            "priority": "preferred",
+            "group_key": "standalone:bachelor degree",
+            "entities": [],
+        }
+        evidence = {
+            "label": "CV context excerpt",
+            "quote": (
+                "Faculty of Computer Science Iasi\n"
+                "Alexandru Ioan Cuza University\n"
+                "October 2021 – July 2025"
+            ),
+            "text": (
+                "Faculty of Computer Science Iasi\n"
+                "Alexandru Ioan Cuza University\n"
+                "October 2021 – July 2025"
+            ),
+            "evidence_type": "experience_context",
+        }
+
+        status, reason, points = _assess_evidence(requirement, evidence, 0.80)
+
+        self.assertEqual(status, "Partial Match")
+        self.assertEqual(reason, "contextual_transferable_evidence")
+        self.assertEqual(points, 50.0)
+
+    def test_completed_bachelor_remains_full_when_a_separate_masters_is_current(self):
+        requirement = {
+            "requirement": "Bachelor's degree in Computer Science, Engineering, Mathematics, or a related field.",
+            "category": "qualification",
+            "criterion_type": "qualification",
+            "priority": "preferred",
+            "group_key": "standalone:bachelor degree",
+            "entities": [],
+        }
+        evidence = {
+            "label": "CV context excerpt",
+            "quote": (
+                "Bachelor of Science in Computer Science, October 2021 – July 2025\n"
+                "Master's in Software Development, October 2025 – Present"
+            ),
+            "text": (
+                "Bachelor of Science in Computer Science, October 2021 – July 2025\n"
+                "Master's in Software Development, October 2025 – Present"
+            ),
+            "evidence_type": "experience_context",
+        }
+
+        status, reason, points = _assess_evidence(requirement, evidence, 0.90)
+
+        self.assertEqual(status, "Full Match")
+        self.assertEqual(reason, "direct_source_grounded_task_evidence")
+        self.assertEqual(points, 80.0)
 
 if __name__ == "__main__":
     unittest.main()

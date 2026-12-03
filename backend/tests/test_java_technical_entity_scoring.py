@@ -354,5 +354,55 @@ class JavaTechnicalEntityScoringTests(unittest.TestCase):
         self.assertEqual(reason, "partial_named_technical_skill_overlap")
         self.assertEqual(points, 50.0)
 
+
+    def test_project_action_window_links_tools_used_to_the_project(self):
+        cv_text = "\n".join([
+            "Projects",
+            "Interview Management – Recruiter Support Web Application",
+            "◦ Built a web application for recruiters to schedule and manage interviews, assign tests and questions, and evaluate candidates through automated score calculation based on interview performance.",
+            "◦ Tools Used: Java 21, Spring Boot, HTML, CSS, JavaScript, JPA, REST API",
+        ])
+
+        with patch("services.nlp_service._unique_entities", return_value=[]):
+            evidence = extract_cv_evidence(cv_text)
+
+        project_evidence = [
+            item for item in evidence
+            if "Built a web application" in item["text"]
+            and "Java 21" in item["text"]
+            and "Spring Boot" in item["text"]
+        ]
+        self.assertTrue(project_evidence)
+        self.assertEqual(project_evidence[0]["evidence_type"], "action_statement")
+
+    def test_java_spring_project_action_can_support_full_technical_match(self):
+        requirement = {
+            "requirement": "Strong experience with Java and Spring-based application development.",
+            "category": "technical skill",
+            "criterion_type": "qualification",
+            "entities": [
+                {"text": "Java", "type": "language"},
+                {"text": "Spring", "type": "software"},
+            ],
+        }
+        evidence = {
+            "quote": (
+                "Built a web application for recruiters to schedule and manage interviews. "
+                "Tools Used: Java 21, Spring Boot, HTML, CSS, JavaScript, JPA, REST API"
+            ),
+            "text": (
+                "Built a web application for recruiters to schedule and manage interviews. "
+                "Tools Used: Java 21, Spring Boot, HTML, CSS, JavaScript, JPA, REST API"
+            ),
+            "evidence_type": "action_statement",
+            "entities": [],
+        }
+
+        status, reason, points = _assess_evidence(requirement, evidence, 0.75)
+
+        self.assertEqual(status, "Full Match")
+        self.assertEqual(reason, "explicit_named_technical_skills_in_action_evidence")
+        self.assertEqual(points, 80.0)
+
 if __name__ == "__main__":
     unittest.main()

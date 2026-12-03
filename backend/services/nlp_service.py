@@ -669,10 +669,12 @@ def extract_cv_evidence(cv_text: str) -> List[dict]:
         if len(chunk.strip()) < 18:
             continue
         lowered = chunk.casefold()
-        if _is_skills_list(chunk):
-            evidence_type = "skills_list"
-        elif _has_action_cue(chunk):
+        # A project window containing both an action and its "Tools Used"
+        # line is evidence of applying those tools, not merely a skills list.
+        if _has_action_cue(chunk):
             evidence_type = "action_statement"
+        elif _is_skills_list(chunk):
+            evidence_type = "skills_list"
         elif _CV_DATE_PATTERN.search(chunk) and len(chunk.splitlines()) > 1:
             evidence_type = "experience_context"
         elif _looks_like_cv_heading(chunk):
@@ -773,6 +775,101 @@ def _semantic_entity_overlap(
     best_per_requirement = similarities.max(dim=1).values
     return float(best_per_requirement.mean().item())
 
+_EDUCATION_MONTH_PATTERN = (
+    r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|"
+    r"jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)"
+)
+_EDUCATION_DATE_TOKEN_PATTERN = (
+    rf"(?:{_EDUCATION_MONTH_PATTERN}\\.?\s+)?(?:19|20)\\d{{2}}"
+)
+_EDUCATION_DATE_RANGE_PATTERN = re.compile(
+    rf"\\b(?P<start>{_EDUCATION_DATE_TOKEN_PATTERN})\\s*(?:[-–—]|to)\\s*"
+    rf"(?P<end>{_EDUCATION_DATE_TOKEN_PATTERN}|present|current|ongoing)\\b",
+    re.IGNORECASE,
+)
+_EDUCATION_IN_PROGRESS_PATTERN = re.compile(
+    r"\\b(?:in progress|currently enrolled|currently pursuing|pursuing a degree|"
+    r"studying toward|expected graduation|expected completion|degree in progress)\\b",
+    re.IGNORECASE,
+)
+_EDUCATION_COMPLETED_PATTERN = re.compile(
+    r"\\b(?:graduated|degree awarded|degree conferred|graduation completed|"
+    r"earned (?:a )?(?:bachelor|baccalaureate)|completed (?:a )?(?:bachelor|baccalaureate))\\b",
+    re.IGNORECASE,
+)
+
+
+def _education_completion_status(text: str, anchor_start: int, anchor_end: int):
+    """Return True for completed, False for in-progress, or None if unproven.
+
+    Only dates and completion wording close to the specific education entry are
+    considered. This avoids treating a current master's program as the status
+    of a separate, completed bachelor's program in the same CV excerpt.
+    """
+    context_start = max(0, anchor_start - 150)
+    context_end = min(len(text), anchor_end + 150)
+    nearby = text[context_start:context_end]
+
+    if _EDUCATION_IN_PROGRESS_PATTERN.search(nearby):
+        return False
+
+    ranges = [
+        match for match in _EDUCATION_DATE_RANGE_PATTERN.finditer(text)
+        if match.end() >= context_start and match.start() <= context_end
+    ]
+    if ranges:
+        nearest = min(
+            ranges,
+            key=lambda match: min(
+                abs(anchor_start - match.end()),
+                abs(match.start() - anchor_end),
+            ),
+        )
+        if nearest.group("end").casefold() in {"present", "current", "ongoing"}:
+            return False
+        return True
+
+    if _EDUCATION_COMPLETED_PATTERN.search(nearby):
+        return True
+    return None
+
+
+def _has_completed_relevant_university_study(text: str, requirement_text: str) -> bool:
+    """Find relevant completed university study when degree level is unstated.
+
+    This is contextual evidence only: a faculty/programme name and end date do
+    not establish that the specific bachelor's credential was awarded.
+    """
+    field_clause = re.search(
+        r"\\bdegree\\b\\s+in\\s+(.+?)(?:\\s*,?\\s+or equivalent\\b|$)",
+        requirement_text,
+        re.IGNORECASE,
+    )
+    if not field_clause:
+        return False
+
+    target_fields = [
+        re.sub(r"^(?:a|an)\\s+", "", field.strip())
+        for field in re.split(r",|\\bor\\b", field_clause.group(1), flags=re.IGNORECASE)
+        if field.strip() and not re.search(r"\\b(?:related|relevant)\\s+field\\b", field, re.IGNORECASE)
+    ]
+    education_cue = re.search(
+        r"\\b(faculty|university|college|institute|school)\\b",
+        text,
+        re.IGNORECASE,
+    )
+    if not education_cue:
+        return False
+
+    for field in target_fields:
+        match = re.search(rf"\\b{re.escape(field)}\\b", text, re.IGNORECASE)
+        if not match:
+            continue
+        if _education_completion_status(text, match.start(), match.end()) is True:
+            return True
+    return False
+
+
 def _evidence_support_level(requirement_text: str, evidence: dict) -> str:
     """Return direct, contextual, or none using source-grounded task evidence.
 
@@ -795,13 +892,10 @@ def _evidence_support_level(requirement_text: str, evidence: dict) -> str:
         requirement,
     ))
     if bachelor_requirement:
-        degree_present = bool(re.search(
+        degree_match = re.search(
             r"\b(?:bachelor(?:'s)?|baccalaureate)\b",
             quote,
-        ))
-        if not degree_present:
-            return "none"
-
+        )
         field_clause = re.search(
             r"\bdegree\b\s+in\s+(.+?)(?:\s*,?\s+or equivalent\b|$)",
             requirement,
@@ -816,15 +910,31 @@ def _evidence_support_level(requirement_text: str, evidence: dict) -> str:
                 ):
                     target_fields.append(normalized_field)
 
-        if not target_fields or any(
-            re.search(rf"\b{re.escape(field)}\b", quote)
-            for field in target_fields
-        ):
-            return "direct"
+        matching_field = next(
+            (
+                match for field in target_fields
+                if (match := re.search(rf"\b{re.escape(field)}\b", quote, re.IGNORECASE))
+            ),
+            None,
+        )
+        if degree_match and (not target_fields or matching_field):
+            anchor = matching_field or degree_match
+            completion_status = _education_completion_status(
+                quote, anchor.start(), anchor.end()
+            )
+            # A matching bachelor credential without proof that the programme
+            # ended is contextual, not a completed qualification.
+            return "direct" if completion_status is True else "contextual"
 
-        # A bachelor's degree is present, but the CV excerpt does not establish
-        # that its discipline matches the fields requested by the posting.
-        return "contextual"
+        if degree_match:
+            # The CV names a bachelor's degree, but not a requested discipline.
+            return "contextual"
+
+        if _has_completed_relevant_university_study(quote, requirement):
+            # Completed relevant university study is useful evidence, but it
+            # does not prove that a bachelor's credential was awarded.
+            return "contextual"
+        return "none"
 
     if re.search(r"\benglish\b|language proficiency", requirement):
         explicitly_named = bool(re.search(r"\benglish\b", quote))
@@ -1205,7 +1315,16 @@ def _assess_evidence(
     if evidence_type == "heading_or_title":
         return "Missing", "title_only_not_evidence", 0.0
 
-    support_level = _evidence_support_level(requirement.get("requirement", ""), evidence)
+    requirement_text = requirement.get("requirement", "")
+    support_level = _evidence_support_level(requirement_text, evidence)
+    if (
+        support_level == "direct"
+        and re.search(r"\b(?:bachelor'?s|baccalaureate)\s+degree\b", requirement_text, re.IGNORECASE)
+    ):
+        # A completed degree is a factual credential; it does not need to be
+        # expressed as an action statement to qualify as direct evidence.
+        return "Full Match", "direct_source_grounded_task_evidence", 80.0
+
     if support_level == "contextual":
         # Customer-facing roles, software debugging, and English CV text are
         # useful transferable context, not proof of the exact job criterion.
