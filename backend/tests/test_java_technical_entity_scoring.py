@@ -247,8 +247,7 @@ class JavaTechnicalEntityScoringTests(unittest.TestCase):
             "requirement": "Experience building and consuming REST APIs.",
             "category": "technical skill",
             "criterion_type": "qualification",
-            "entities": [],        }        evidence = {
-            "quote": "Implemented REST APIs for certificate creation and revocation workflows.",
+            "entities": [],        }        evidence = {            "quote": "Implemented REST APIs for certificate creation and revocation workflows.",
             "text": "Implemented REST APIs for certificate creation and revocation workflows.",
             "evidence_type": "action_statement",
         }
@@ -497,7 +496,6 @@ class JavaTechnicalEntityScoringTests(unittest.TestCase):
                 "entities": [{"text": "Jenkins", "type": "tool"}],
             },
         ]
-
         combined, similarity = _aggregate_relevant_evidence(
             evidence,
             [0.75, 0.68, 0.63],
@@ -506,6 +504,33 @@ class JavaTechnicalEntityScoringTests(unittest.TestCase):
 
         self.assertEqual(status, "Partial Match")
         self.assertEqual(reason, "lexical_overlap_in_source_context")
+        self.assertEqual(points, 50.0)
+
+    def test_team_project_supports_partial_cross_functional_collaboration(self):
+        requirement = {
+            "requirement": (
+                "Collaborate closely with Product Management, QA, DevOps, and other engineering teams."
+            ),
+            "category": "soft skill",
+            "criterion_type": "responsibility",
+            "entities": [],
+        }
+        evidence = {
+            "quote": (
+                "Worked in a small team on level design and interactive logic, "
+                "coordinating shared tasks and regular feedback."
+            ),
+            "text": (
+                "Worked in a small team on level design and interactive logic, "
+                "coordinating shared tasks and regular feedback."
+            ),
+            "evidence_type": "action_statement",
+        }
+
+        status, reason, points = _assess_evidence(requirement, evidence, 0.58)
+
+        self.assertEqual(status, "Partial Match")
+        self.assertEqual(reason, "contextual_transferable_evidence")
         self.assertEqual(points, 50.0)
 
     def test_aggregate_requires_multiple_relevant_passages(self):
