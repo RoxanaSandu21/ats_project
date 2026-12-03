@@ -945,7 +945,7 @@ def _extract_professional_software_experience(cv_text: str, today: date = None) 
 
         start_index = _month_year_index(match.group("start"), today)
         end_index = _month_year_index(match.group("end"), today)
-        if start_index is None or end_index is None or end_index <= start_index:
+        if start_index is None or end_index is None or end_index < start_index:
             continue
 
         intervals.append((start_index, end_index))
