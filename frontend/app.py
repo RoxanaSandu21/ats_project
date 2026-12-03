@@ -11,15 +11,11 @@ st.write("Master's Project — GLiNER extraction, contextual semantic retrieval,
 menu = st.sidebar.selectbox("Navigation", ["Manage Jobs", "Evaluate Candidates"])
 
 
-def show_evaluation_details(bias_report, weighted_score=None, ollama_score=None):
+def show_evaluation_details(bias_report, weighted_score=None):
     details = (bias_report or {}).get("match_details", {})
     st.markdown("#### 📊 Evaluation overview")
     if weighted_score is not None:
         st.metric("Normalized weighted compatibility", f"{weighted_score:.2f}%")
-    raw_score = details.get("ollama_compatible_score", ollama_score)
-    if raw_score is not None:
-        st.caption(f"Ollama-compatible weighted points: {raw_score:.2f} / 80")
-
     results = details.get("match_results", [])
     if results:
         criteria_count = len(results)
@@ -31,7 +27,6 @@ def show_evaluation_details(bias_report, weighted_score=None, ollama_score=None)
         criteria_count = details.get("requirements_count", 0)
         evidence_count = details.get("evidence_covered_count", 0)
 
-    source_count = details.get("source_statement_count", 0)
     cols = st.columns(4)
     cols[0].metric(
         "Evidence coverage",
@@ -55,21 +50,6 @@ def show_evaluation_details(bias_report, weighted_score=None, ollama_score=None)
         "Required-only compatibility",
         f"{required_score:.2f}%" if required_score is not None else "N/A"
     )
-
-    st.caption(
-        "Normalized compatibility = weighted points ÷ 80 × 100. Full Match = 80; "
-        "ordinary Partial Match = 50; one-mode English evidence = 60; compound criteria "
-        "receive proportional points based on supported components; minimum-experience "
-        "criteria below the threshold receive proportionate duration points; Missing = 0. "
-        "Required criteria weigh 3.0, preferred/unspecified 1.5, and nice-to-have 1.0. "
-        "A normalized 100% means every criterion received the maximum 80 points."
-    )
-    if source_count:
-        st.caption(
-            f"The evaluator consolidated {source_count} original job-post statements "
-            f"into {criteria_count} assessable criteria to avoid counting overlapping duties separately."
-        )
-    st.caption(details.get("explanation", "No evaluation explanation available."))
 
     if results:
         st.markdown("#### 🔍 Requirement-by-requirement evidence")
@@ -185,14 +165,6 @@ def show_evaluation_details(bias_report, weighted_score=None, ollama_score=None)
                 hide_index=True,
             )
 
-    st.markdown("#### ⚖️ Bias-indicator scan (not a fairness audit)")
-    st.json({k: v for k, v in (bias_report or {}).items() if k != "match_details"})
-    st.caption(
-        "This detector searches CV text for photo references and marital/family terms only. "
-        "It does not measure disparate impact, infer protected characteristics, or establish that the "
-        "recruitment process or scoring model is fair. 'Not assessed' means no configured text indicators "
-        "were found; it must not be interpreted as a low-bias or fair outcome."
-    )
 
 
 if menu == "Manage Jobs":
@@ -266,10 +238,6 @@ elif menu == "Evaluate Candidates":
                             "Normalized weighted compatibility",
                             f"{data.get('match_score', 0):.2f}%"
                         )
-                        st.caption(
-                            f"Ollama-compatible weighted points: "
-                            f"{data.get('ollama_compatible_score', 0):.2f} / 80"
-                        )
                         evidence_count = summary.get("evidence_covered_count", 0)
                         criteria_count = summary.get("requirements_count", 0)
                         cols = st.columns(4)
@@ -286,11 +254,6 @@ elif menu == "Evaluate Candidates":
                         required_cols[1].metric(
                             "Required-only compatibility",
                             f"{required_score:.2f}%" if required_score is not None else "N/A"
-                        )
-                        st.caption(
-                            f"Grouped {summary.get('source_statement_count', 0)} job-post statements "
-                            f"into {criteria_count} assessable criteria. The normalized percentage "
-                            "uses the Ollama-compatible 0–80 weighted point scale."
                         )
                     else:
                         st.error(f"Evaluation failed: {result.text}")
@@ -317,7 +280,6 @@ elif menu == "Evaluate Candidates":
                         show_evaluation_details(
                             candidate.get("bias_report", {}),
                             candidate.get("match_score"),
-                            candidate.get("ollama_compatible_score"),
                         )
             else:
                 st.info("No candidates have been evaluated for this job yet.")
