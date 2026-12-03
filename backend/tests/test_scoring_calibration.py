@@ -97,6 +97,17 @@ class ComponentScoringTests(unittest.TestCase):
             [],
         )
 
+    def test_grouped_it_support_capability_is_not_redecomposed(self):
+        requirement = {
+            "requirement": "Troubleshooting and incident management",
+            "group_key": "incident_and_troubleshooting",
+            "source_details": [
+                {"requirement": "Troubleshooting experience in a support environment"},
+                {"requirement": "Incident logging and tracking"},
+            ],
+        }
+        self.assertIsNone(_assess_requirement_components(requirement, [], None))
+
     def test_jane_style_java_spring_action_is_full_when_both_are_present(self):
         import torch
 
