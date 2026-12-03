@@ -17,6 +17,7 @@ from services.nlp_service import (
     _evidence_support_level,
     _group_job_requirements,
     _priority,
+    _job_exclusion_reason,
     evaluate_bias,
     extract_job_criteria,
 )
@@ -442,6 +443,13 @@ class RequirementDeduplicationTests(unittest.TestCase):
             "priority_source": priority_source,
             "entities": [],
         }
+
+    def test_high_level_role_summary_is_not_scored_as_an_extra_requirement(self):
+        reason = _job_exclusion_reason(
+            "This role involves building backend services, APIs, integrations, and "
+            "user-facing functionality while maintaining quality, security, scalability, and reliability."
+        )
+        self.assertIn("High-level role summary", reason)
 
     def test_duplicate_problem_solving_criteria_are_grouped_once(self):
         grouped = _group_job_requirements([
