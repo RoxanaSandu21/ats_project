@@ -347,8 +347,7 @@ def _requirement_group_key(requirement: dict) -> str:
     if re.search(r"\b(mailbox|ola|slas?|service level agreement)\b", text):
         return "service_level_monitoring"
 
-    # Explicit incident/request logging stays with service-desk incident work,    # even when the logged request happens to concern a video conference.    if (        re.search(r"\b(record|recording|log|logging|tracking|track)\b", text)
-        and re.search(r"\b(incidents?|service requests?|tickets?|requests?)\b", text)
+    # Explicit incident/request logging stays with service-desk incident work,    # even when the logged request happens to concern a video conference.    if (        re.search(r"\b(record|recording|log|logging|tracking|track)\b", text)        and re.search(r"\b(incidents?|service requests?|tickets?|requests?)\b", text)
     ):
         return "incident_and_troubleshooting"
 
@@ -697,8 +696,7 @@ def extract_cv_evidence(cv_text: str) -> List[dict]:
         # The chosen English writing sample often duplicates a sentence/context        # window already added above. Merge its language marker instead of
         # dropping it during deduplication.        existing = by_normalized_text.get(normalized)
         if existing is not None:            if evidence_type == "language_context":
-                existing["is_english_writing_sample"] = True
-                existing["language_context_label"] = "English-language resume excerpt"
+                existing["is_english_writing_sample"] = True                existing["language_context_label"] = "English-language resume excerpt"
             continue
 
         entities = _unique_entities(text)
@@ -812,14 +810,32 @@ def _education_completion_status(text: str, anchor_start: int, anchor_end: int):
         if match.end() >= context_start and match.start() <= context_end
     ]
     if ranges:
-        nearest = min(
-            ranges,
-            key=lambda match: min(
-                abs(anchor_start - match.end()),
-                abs(match.start() - anchor_end),
-            ),
-        )
-        if nearest.group("end").casefold() in {"present", "current", "ongoing"}:
+        # Education entries are commonly formatted as institution/programme
+        # followed by its date range. Prefer a range following the matched
+        # field; a preceding range may belong to a different degree (for
+        # example, a current master's listed immediately before a completed
+        # bachelor's entry).
+        following = [
+            match for match in ranges
+            if anchor_end <= match.start() <= anchor_end + 180
+        ]
+        preceding = [
+            match for match in ranges
+            if anchor_start - 180 <= match.end() <= anchor_start
+        ]
+        if following:
+            associated = min(following, key=lambda match: match.start() - anchor_end)
+        elif preceding:
+            associated = max(preceding, key=lambda match: match.end())
+        else:
+            associated = min(
+                ranges,
+                key=lambda match: min(
+                    abs(anchor_start - match.end()),
+                    abs(match.start() - anchor_end),
+                ),
+            )
+        if associated.group("end").casefold() in {"present", "current", "ongoing"}:
             return False
         return True
 
@@ -1047,8 +1063,7 @@ def _evidence_support_level(requirement_text: str, evidence: dict) -> str:
         if service_level_mention and service_level_activity:
             return "direct"        if service_level_mention and evidence.get("evidence_type") in (
             "skills_list", "experience_context", "context_window"
-        ):
-            return "contextual"
+        ):            return "contextual"
         return "none"
 
     incident_logging_present = has((
@@ -1113,6 +1128,26 @@ def _evidence_support_level(requirement_text: str, evidence: dict) -> str:
         )):
             return "contextual"
         return "none"
+
+    if re.search(r"\\b(collaborat|teamwork|cross[- ]functional)\\b", requirement):
+        collaboration_action = has((
+            r"\\b(collaborat(?:e|es|ed|ing)|teamwork|worked in a team|team-based|"
+            r"shared tasks|regular feedback|jointly worked)\\b",
+        ))
+        if collaboration_action:
+            named_audiences = [
+                audience for audience in (
+                    "product management", "qa", "devops", "engineering teams"
+                )
+                if re.search(rf"\\b{re.escape(audience)}\\b", requirement)
+            ]
+            all_audiences_present = all(
+                re.search(rf"\\b{re.escape(audience)}\\b", text)
+                for audience in named_audiences
+            )
+            if named_audiences and all_audiences_present:
+                return "direct"
+            return "contextual"
 
     if (
         "speak" in requirement
@@ -1397,7 +1432,6 @@ def _assess_evidence(
             requirement, evidence        )
     else:
         matched_technical, required_technical = [], []
-
     if required_technical:
         if not matched_technical:
             requirement_text = requirement.get("requirement", "").casefold()
@@ -1747,8 +1781,7 @@ def calculate_hybrid_match_score(job_description: str, cv_text: str) -> dict:
             closest_payload = {
                 "text": closest_evidence["text"],
                 "evidence_type": closest_evidence.get("evidence_type", "context"),
-                "similarity": round(float(best_similarity_per_evidence[closest_idx].item()), 3),
-            }
+                "similarity": round(float(best_similarity_per_evidence[closest_idx].item()), 3),            }
 
         requirement_details.append({
             "requirement": req["requirement"],
