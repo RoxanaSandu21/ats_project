@@ -1914,7 +1914,10 @@ def _aggregate_relevant_evidence(
             (index, float(score))
             for index, score in enumerate(similarities)
             if score >= min_similarity
-            and evidence[index].get("evidence_type") != "heading_or_title"
+            and evidence[index].get("evidence_type") not in (
+                "heading_or_title",
+                "calculated_experience_duration",
+            )
         ),
         key=lambda item: item[1],
         reverse=True,
@@ -2059,11 +2062,15 @@ def calculate_hybrid_match_score(job_description: str, cv_text: str) -> dict:
         candidate_indices = [
             index for index, item in enumerate(evidence)
             if item.get("evidence_type") != "heading_or_title"
-            and (
-                item.get("evidence_type") != "calculated_experience_duration"
-                or is_duration_requirement
-            )
+            and item.get("evidence_type") != "calculated_experience_duration"
         ]
+        if is_duration_requirement:
+            calculated_indices = [
+                index for index, item in enumerate(evidence)
+                if item.get("evidence_type") == "calculated_experience_duration"
+            ]
+            if calculated_indices:
+                candidate_indices = calculated_indices
         component_assessment = None
         if not candidate_indices:
             status, strength, points = "Missing", "no_substantive_cv_passage", 0.0
