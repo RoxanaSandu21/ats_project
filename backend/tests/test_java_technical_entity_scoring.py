@@ -8,6 +8,7 @@ if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
 from services.nlp_service import (
+    _aggregate_relevant_evidence,
     _assess_evidence,
     _explicit_technical_entity_matches,
     extract_cv_evidence,
@@ -247,8 +248,7 @@ class JavaTechnicalEntityScoringTests(unittest.TestCase):
             "category": "technical skill",
             "criterion_type": "qualification",
             "entities": [],
-        }
-        evidence = {
+        }        evidence = {
             "quote": "Implemented REST APIs for certificate creation and revocation workflows.",
             "text": "Implemented REST APIs for certificate creation and revocation workflows.",
             "evidence_type": "action_statement",
@@ -430,6 +430,86 @@ class JavaTechnicalEntityScoringTests(unittest.TestCase):
         self.assertEqual(status, "Partial Match")
         self.assertEqual(reason, "contextual_transferable_evidence")
         self.assertEqual(points, 50.0)
+
+
+    def test_separate_relevant_cv_passages_are_combined_as_partial_only_context(self):
+        evidence = [
+            {
+                "quote": "Used Git for source control.",
+                "text": "Used Git for source control.",
+                "evidence_type": "action_statement",
+                "entities": [{"text": "Git", "type": "tool"}],
+            },
+            {
+                "quote": "Tracked work items and defects in JIRA.",
+                "text": "Tracked work items and defects in JIRA.",
+                "evidence_type": "action_statement",
+                "entities": [{"text": "JIRA", "type": "tool"}],
+            },
+            {
+                "quote": "Configured Jenkins pipelines for test execution.",
+                "text": "Configured Jenkins pipelines for test execution.",
+                "evidence_type": "action_statement",
+                "entities": [{"text": "Jenkins", "type": "tool"}],
+            },
+        ]
+
+        combined, similarity = _aggregate_relevant_evidence(
+            evidence,
+            [0.72, 0.68, 0.61],
+        )
+
+        self.assertIsNotNone(combined)
+        self.assertEqual(combined["evidence_type"], "context_window")
+        self.assertEqual(combined["combined_passages"], 3)
+        self.assertIn("Git", combined["quote"])
+        self.assertIn("JIRA", combined["quote"])
+        self.assertIn("Jenkins", combined["quote"])
+        self.assertEqual(
+            {item["text"] for item in combined["entities"]},
+            {"Git", "JIRA", "Jenkins"},
+        )
+        self.assertEqual(similarity, 0.72)
+
+    def test_aggregate_requires_multiple_relevant_passages(self):
+        evidence = [{
+            "quote": "Built REST APIs using Java.",
+            "text": "Built REST APIs using Java.",
+            "evidence_type": "action_statement",
+            "entities": [],
+        }]
+
+        combined, similarity = _aggregate_relevant_evidence(evidence, [0.90])
+
+        self.assertIsNone(combined)
+        self.assertEqual(similarity, 0.0)
+
+    def test_aggregate_ignores_irrelevant_and_title_only_passages(self):
+        evidence = [
+            {
+                "quote": "Software Engineer",
+                "text": "Software Engineer",
+                "evidence_type": "heading_or_title",
+                "entities": [],
+            },
+            {
+                "quote": "Designed REST APIs using Java.",
+                "text": "Designed REST APIs using Java.",
+                "evidence_type": "action_statement",
+                "entities": [],
+            },
+            {
+                "quote": "Enjoys painting and reading.",
+                "text": "Enjoys painting and reading.",
+                "evidence_type": "context",
+                "entities": [],
+            },
+        ]
+
+        combined, _ = _aggregate_relevant_evidence(evidence, [0.99, 0.80, 0.12])
+
+        self.assertIsNone(combined)
+
 
 if __name__ == "__main__":
     unittest.main()
