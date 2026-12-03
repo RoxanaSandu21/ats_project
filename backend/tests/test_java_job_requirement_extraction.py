@@ -111,13 +111,13 @@ class JavaJobRequirementExtractionTests(unittest.TestCase):
         evidence = {
             "label": "CV context excerpt",
             "quote": (
-                "Bachelor of Science in Computer Science\\n"
-                "Alexandru Ioan Cuza University\\n"
+                "Bachelor of Science in Computer Science\n"
+                "Alexandru Ioan Cuza University\n"
                 "September 2018 – July 2021"
             ),
             "text": (
-                "Bachelor of Science in Computer Science\\n"
-                "Alexandru Ioan Cuza University\\n"
+                "Bachelor of Science in Computer Science\n"
+                "Alexandru Ioan Cuza University\n"
                 "September 2018 – July 2021"
             ),
             "evidence_type": "experience_context",

@@ -780,21 +780,21 @@ _EDUCATION_MONTH_PATTERN = (
     r"jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)"
 )
 _EDUCATION_DATE_TOKEN_PATTERN = (
-    rf"(?:{_EDUCATION_MONTH_PATTERN}\\.?\s+)?(?:19|20)\\d{{2}}"
+    rf"(?:{_EDUCATION_MONTH_PATTERN}\.?\s+)?(?:19|20)\d{{2}}"
 )
 _EDUCATION_DATE_RANGE_PATTERN = re.compile(
-    rf"\\b(?P<start>{_EDUCATION_DATE_TOKEN_PATTERN})\\s*(?:[-–—]|to)\\s*"
-    rf"(?P<end>{_EDUCATION_DATE_TOKEN_PATTERN}|present|current|ongoing)\\b",
+    rf"\b(?P<start>{_EDUCATION_DATE_TOKEN_PATTERN})\s*(?:[-–—]|to)\s*"
+    rf"(?P<end>{_EDUCATION_DATE_TOKEN_PATTERN}|present|current|ongoing)\b",
     re.IGNORECASE,
 )
 _EDUCATION_IN_PROGRESS_PATTERN = re.compile(
-    r"\\b(?:in progress|currently enrolled|currently pursuing|pursuing a degree|"
-    r"studying toward|expected graduation|expected completion|degree in progress)\\b",
+    r"\b(?:in progress|currently enrolled|currently pursuing|pursuing a degree|"
+    r"studying toward|expected graduation|expected completion|degree in progress)\b",
     re.IGNORECASE,
 )
 _EDUCATION_COMPLETED_PATTERN = re.compile(
-    r"\\b(?:graduated|degree awarded|degree conferred|graduation completed|"
-    r"earned (?:a )?(?:bachelor|baccalaureate)|completed (?:a )?(?:bachelor|baccalaureate))\\b",
+    r"\b(?:graduated|degree awarded|degree conferred|graduation completed|"
+    r"earned (?:a )?(?:bachelor|baccalaureate)|completed (?:a )?(?:bachelor|baccalaureate))\b",
     re.IGNORECASE,
 )
 
@@ -841,7 +841,7 @@ def _has_completed_relevant_university_study(text: str, requirement_text: str) -
     not establish that the specific bachelor's credential was awarded.
     """
     field_clause = re.search(
-        r"\\bdegree\\b\\s+in\\s+(.+?)(?:\\s*,?\\s+or equivalent\\b|$)",
+        r"\bdegree\b\s+in\s+(.+?)(?:\s*,?\s+or equivalent\b|$)",
         requirement_text,
         re.IGNORECASE,
     )
@@ -849,12 +849,12 @@ def _has_completed_relevant_university_study(text: str, requirement_text: str) -
         return False
 
     target_fields = [
-        re.sub(r"^(?:a|an)\\s+", "", field.strip())
-        for field in re.split(r",|\\bor\\b", field_clause.group(1), flags=re.IGNORECASE)
-        if field.strip() and not re.search(r"\\b(?:related|relevant)\\s+field\\b", field, re.IGNORECASE)
+        re.sub(r"^(?:a|an)\s+", "", field.strip())
+        for field in re.split(r",|\bor\b", field_clause.group(1), flags=re.IGNORECASE)
+        if field.strip() and not re.search(r"\b(?:related|relevant)\s+field\b", field, re.IGNORECASE)
     ]
     education_cue = re.search(
-        r"\\b(faculty|university|college|institute|school)\\b",
+        r"\b(faculty|university|college|institute|school)\b",
         text,
         re.IGNORECASE,
     )
@@ -862,7 +862,7 @@ def _has_completed_relevant_university_study(text: str, requirement_text: str) -
         return False
 
     for field in target_fields:
-        match = re.search(rf"\\b{re.escape(field)}\\b", text, re.IGNORECASE)
+        match = re.search(rf"\b{re.escape(field)}\b", text, re.IGNORECASE)
         if not match:
             continue
         if _education_completion_status(text, match.start(), match.end()) is True:
