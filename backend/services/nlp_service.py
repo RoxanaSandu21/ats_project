@@ -2255,7 +2255,24 @@ def calculate_hybrid_match_score(job_description: str, cv_text: str) -> dict:
                 "similarity": round(float(best_similarity_per_evidence[index].item()), 3),
             })
 
-        if status == "Full Match":
+        if strength == "computed_professional_software_experience_below_minimum":
+            note = (
+                "Professional software-development months were calculated from dated software-role entries "
+                "in the CV. The documented duration is below the job's stated minimum; partial points are "
+                "scaled to the documented share of the required duration."
+            )
+        elif strength == "computed_professional_software_experience_meets_minimum":
+            note = (
+                "Professional software-development months were calculated from dated software-role entries "
+                "in the CV and meet the job's stated minimum."
+            )
+        elif strength == "no_dated_professional_software_roles_found":
+            note = (
+                "No qualifying dated software-development employment entries were identified in the CV. "
+                "Internships, projects, sales, customer service, and IT support roles are not treated as "
+                "regular professional software-development employment by this calculation."
+            )
+        elif status == "Full Match":
             note = "Direct, source-grounded evidence supports this criterion. Review the excerpt to confirm its scope."
         elif strength == "contextual_transferable_evidence":
             note = (
@@ -2277,22 +2294,6 @@ def calculate_hybrid_match_score(job_description: str, cv_text: str) -> dict:
             )
         elif strength == "all_requirement_components_supported":
             note = "Every independently assessed component has direct supporting evidence."
-        elif strength == "computed_professional_software_experience_below_minimum":
-            note = (
-                "Professional software-development months were calculated from dated software-role entries "
-                "in the CV. The documented duration is below the job's stated minimum."
-            )
-        elif strength == "computed_professional_software_experience_meets_minimum":
-            note = (
-                "Professional software-development months were calculated from dated software-role entries "
-                "in the CV and meet the job's stated minimum."
-            )
-        elif strength == "no_dated_professional_software_roles_found":
-            note = (
-                "No qualifying dated software-development employment entries were identified in the CV. "
-                "Internships, projects, sales, customer service, and IT support roles are not treated as "
-                "regular professional software-development employment by this calculation."
-            )
         elif status == "Partial Match":
             note = "The CV supports part of this criterion, but does not establish the full requested depth or responsibility."
         else:
