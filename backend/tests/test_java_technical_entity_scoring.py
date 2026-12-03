@@ -247,8 +247,7 @@ class JavaTechnicalEntityScoringTests(unittest.TestCase):
             "requirement": "Experience building and consuming REST APIs.",
             "category": "technical skill",
             "criterion_type": "qualification",
-            "entities": [],
-        }        evidence = {
+            "entities": [],        }        evidence = {
             "quote": "Implemented REST APIs for certificate creation and revocation workflows.",
             "text": "Implemented REST APIs for certificate creation and revocation workflows.",
             "evidence_type": "action_statement",
@@ -471,6 +470,44 @@ class JavaTechnicalEntityScoringTests(unittest.TestCase):
         )
         self.assertEqual(similarity, 0.72)
 
+    def test_distributed_tool_and_testing_evidence_supports_partial_match(self):
+        requirement = {
+            "requirement": "Experience with version control, issue tracking, and automated testing.",
+            "category": "technical skill",
+            "criterion_type": "qualification",
+            "entities": [],
+        }
+        evidence = [
+            {
+                "quote": "Used Git for source control.",
+                "text": "Used Git for source control.",
+                "evidence_type": "action_statement",
+                "entities": [{"text": "Git", "type": "tool"}],
+            },
+            {
+                "quote": "Tracked work items and defects in JIRA.",
+                "text": "Tracked work items and defects in JIRA.",
+                "evidence_type": "action_statement",
+                "entities": [{"text": "JIRA", "type": "tool"}],
+            },
+            {
+                "quote": "Configured Jenkins pipelines for test execution.",
+                "text": "Configured Jenkins pipelines for test execution.",
+                "evidence_type": "action_statement",
+                "entities": [{"text": "Jenkins", "type": "tool"}],
+            },
+        ]
+
+        combined, similarity = _aggregate_relevant_evidence(
+            evidence,
+            [0.75, 0.68, 0.63],
+        )
+        status, reason, points = _assess_evidence(requirement, combined, similarity)
+
+        self.assertEqual(status, "Partial Match")
+        self.assertEqual(reason, "lexical_overlap_in_source_context")
+        self.assertEqual(points, 50.0)
+
     def test_aggregate_requires_multiple_relevant_passages(self):
         evidence = [{
             "quote": "Built REST APIs using Java.",
@@ -497,8 +534,7 @@ class JavaTechnicalEntityScoringTests(unittest.TestCase):
                 "text": "Designed REST APIs using Java.",
                 "evidence_type": "action_statement",
                 "entities": [],
-            },
-            {
+            },            {
                 "quote": "Enjoys painting and reading.",
                 "text": "Enjoys painting and reading.",
                 "evidence_type": "context",
