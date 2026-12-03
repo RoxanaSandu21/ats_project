@@ -971,9 +971,6 @@ def _is_professional_software_experience_requirement(requirement_text: str) -> b
 def _build_professional_experience_evidence(cv_text: str) -> dict:
     """Create transparent calculated evidence from role titles and employment dates."""
     summary = _extract_professional_software_experience(cv_text)
-    if summary["months"] <= 0:
-        return None
-
     months = summary["months"]
     years = months / 12
     periods = "; ".join(
@@ -982,8 +979,9 @@ def _build_professional_experience_evidence(cv_text: str) -> dict:
     )
     excerpt = (
         f"Calculated professional software-development experience: {months} months "
-        f"({years:.2f} years), based only on employment periods under the CV's "
-        f"Experience section. Counted roles: {periods}."
+        f"({years:.2f} years), based only on explicitly titled, dated software roles "
+        f"under the CV's Experience section. "
+        f"Counted roles: {periods or 'no qualifying dated software-development roles identified'}."
     )
     return {
         "text": excerpt,
@@ -1560,17 +1558,28 @@ def _assess_evidence(
         if minimum_years is not None and _is_professional_software_experience_requirement(requirement_text):
             required_months = minimum_years * 12
             documented_months = float(evidence.get("experience_months", 0) or 0)
+            if documented_months <= 0:
+                return (
+                    "Missing",
+                    "no_dated_professional_software_roles_found",
+                    0.0,
+                )
             if documented_months >= required_months:
                 return (
                     "Full Match",
                     "computed_professional_software_experience_meets_minimum",
                     80.0,
                 )
-            proportional_points = round(80.0 * documented_months / required_months, 2) if required_months else 0.0
+            # Below-threshold experience is Partial at most 50 points; the
+            # partial credit scales with the fraction of the stated duration.
+            proportional_points = (
+                round(50.0 * documented_months / required_months, 2)
+                if required_months else 0.0
+            )
             return (
                 "Partial Match",
                 "computed_professional_software_experience_below_minimum",
-                min(proportional_points, 79.99),
+                min(proportional_points, 50.0),
             )
 
     support_level = _evidence_support_level(requirement_text, evidence)
@@ -2258,6 +2267,12 @@ def calculate_hybrid_match_score(job_description: str, cv_text: str) -> dict:
             note = (
                 "Professional software-development months were calculated from dated software-role entries "
                 "in the CV and meet the job's stated minimum."
+            )
+        elif strength == "no_dated_professional_software_roles_found":
+            note = (
+                "No qualifying dated software-development employment entries were identified in the CV. "
+                "Internships, projects, sales, customer service, and IT support roles are not treated as "
+                "regular professional software-development employment by this calculation."
             )
         elif status == "Partial Match":
             note = "The CV supports part of this criterion, but does not establish the full requested depth or responsibility."
