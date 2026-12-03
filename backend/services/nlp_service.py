@@ -22,8 +22,30 @@ EMPLOYER_BENEFIT_CUES = (
     "retail voucher", "voucher", "reimburse", "reimbursement",
     "tuition fee", "dedicated training department", "benefits package",
     "employee benefits", "health insurance", "meal ticket", "meal voucher",
-    "salary", "annual leave", "paid leave", "pension contribution",
-    "staff discount", "employee discount"
+    "salary", "compensation", "pay range", "annual leave", "paid leave",
+    "pension contribution", "staff discount", "employee discount"
+)
+
+# These describe the posting rather than a candidate capability to be scored.
+JOB_SECTION_HEADING_PATTERN = re.compile(
+    r"^(?:qualifications?|experience|responsibilities|requirements|"
+    r"ideal candidate profiles?(?:,\s*talents?)?(?:,\s*and\s*desired qualifications?)?|"
+    r"core functions|what you(?:'|’)ll do|what you bring)\s*[:\-–—]?$",
+    re.IGNORECASE,
+)
+JOB_INTRO_PATTERN = re.compile(
+    r"^we are looking for\b.*\bto join\b",
+    re.IGNORECASE,
+)
+JOB_POST_CONTEXT_PATTERNS = (
+    re.compile(
+        r"^here are the core functions, responsibilities, and expectations for this role\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"^this is a full[- ]time\b.*\bremote position\b",
+        re.IGNORECASE,
+    ),
 )
 
 QUALIFICATION_CUES = (
@@ -34,29 +56,52 @@ QUALIFICATION_CUES = (
 
 RESPONSIBILITY_CUES = (
     "provide", "provides", "provided", "providing", "act as", "record",
-    "records", "recording", "log", "logging", "track", "tracking", "troubleshoot", "troubleshooting", "manage",
-    "manages", "maintain", "maintains", "assist", "assists", "monitor",
-    "monitors", "support", "supports", "ensure", "ensures", "resolve",
-    "resolves", "handle", "handles", "coordinate", "coordinates",
-    "deliver", "delivers", "administer", "administers"
+    "records", "recording", "log", "logging", "track", "tracking",
+    "troubleshoot", "troubleshooting", "manage", "manages", "maintain",
+    "maintains", "assist", "assists", "monitor", "monitors", "support",
+    "supports", "ensure", "ensures", "resolve", "resolves", "handle",
+    "handles", "coordinate", "coordinates", "deliver", "delivers",
+    "administer", "administers", "build", "builds", "enhance", "enhances",
+    "design", "designs", "develop", "develops", "implement", "implements",
+    "contribute", "contributes", "participate", "participates", "collaborate",
+    "collaborates", "write", "writes", "integrate", "integrates"
 )
 
 ACTION_CUES = (
+    # Past-tense verbs commonly used in CVs.
     "developed", "built", "created", "designed", "implemented", "provided",
     "supported", "managed", "maintained", "troubleshot", "resolved",
     "assisted", "coordinated", "recorded", "monitored", "tested",
     "documented", "handled", "worked", "collaborated", "contributed",
     "delivered", "configured", "installed", "diagnosed", "helped",
     "improved", "deployed", "analysed", "analyzed", "executed", "performed",
-    "conducted"
+    "conducted", "participated", "investigated", "reviewed", "validated",
+    # Present-tense / base forms are common in current-role CV bullets.
+    "develop", "build", "create", "design", "implement", "provide",
+    "support", "manage", "maintain", "troubleshoot", "resolve",
+    "assist", "coordinate", "record", "monitor", "test",
+    "document", "handle", "work", "collaborate", "contribute",
+    "deliver", "configure", "install", "diagnose", "help",
+    "improve", "deploy", "analyse", "analyze", "execute", "perform",
+    "conduct", "participate", "investigate", "review", "validate",
+    "write", "produce", "integrate", "use"
 )
+_ACTION_CUE_PATTERN = re.compile(
+    r"\b(?:" + "|".join(re.escape(cue) for cue in ACTION_CUES) + r")\b",
+    re.IGNORECASE,
+)
+
+
+def _has_action_cue(text: str) -> bool:
+    """Recognize action verbs as whole words in both current and past tense."""
+    return bool(_ACTION_CUE_PATTERN.search(text))
 
 NICE_TO_HAVE_PATTERN = re.compile(
     r"nice to have|\bbonus\b|\boptional\b|would be a plus",
     re.IGNORECASE
 )
 PREFERRED_PATTERN = re.compile(
-    r"\b(?:preferred|desirable|advantage|ideally)\b",
+    r"\b(?:preferred|desirable|advantage|ideally|recommended)\b",
     re.IGNORECASE
 )
 REQUIRED_PATTERN = re.compile(
@@ -193,19 +238,52 @@ def _is_employer_benefit(text: str) -> bool:
     return any(cue in lowered for cue in EMPLOYER_BENEFIT_CUES)
 
 
+def _job_exclusion_reason(text: str):
+    """Return why a job-ad sentence is not a candidate-scoring criterion."""
+    normalized = re.sub(r"\s+", " ", text).strip()
+    lowered = normalized.casefold()
+
+    if JOB_SECTION_HEADING_PATTERN.fullmatch(normalized):
+        return "Section heading; it does not define an assessable candidate criterion."
+    if _is_employer_benefit(normalized):
+        if re.search(r"\b(compensation|salary|pay range)\b", lowered):
+            return "Compensation information; it must not affect candidate compatibility."
+        return "Employer-provided benefit; it is not a candidate qualification or responsibility."
+    if JOB_INTRO_PATTERN.search(lowered) and not re.search(
+        r"\b(experience|knowledge|ability|required|must|proficient|proficiency)\b",
+        lowered,
+    ):
+        return "Role-introduction text; it does not state a candidate requirement."
+    if any(pattern.search(lowered) for pattern in JOB_POST_CONTEXT_PATTERNS):
+        return "Job-posting context or metadata; it is not a candidate capability."
+    return None
+
+
 def _category(text: str, entities: List[dict]) -> str:
     lowered = text.casefold()
     labels = [entity["type"] for entity in entities]
 
-    if "language" in labels or re.search(r"\benglish\b|\bspoken and written\b", lowered):
+    # GLiNER's "language" entity label also covers programming languages such
+    # as Java. Require natural-language context before creating that criterion.
+    spoken_language_context = bool(re.search(
+        r"\b(spoken|speaking|written|writing|verbal|fluent|fluency|native|"
+        r"language proficiency|language skills|proficiency|proficient)\b",
+        lowered,
+    ))
+    has_language_entity = "language" in labels
+    has_cefr_level = bool(re.search(r"\b(?:a[12]|b[12]|c[12])\b", lowered))
+    if re.search(r"\benglish\b", lowered) or (
+        has_language_entity and (spoken_language_context or has_cefr_level)
+    ):
         return "language"
+
     if "soft skill" in labels or any(
         cue in lowered for cue in ("work under pressure", "communication skills", "interpersonal skills")
     ):
         return "soft skill"
     if "certification" in labels or "qualification" in labels:
         return "qualification"
-    if any(label in labels for label in ("technical skill", "software", "tool", "methodology")):
+    if any(label in labels for label in ("technical skill", "software", "tool", "methodology", "language")):
         return "technical skill"
     if any(cue in lowered for cue in QUALIFICATION_CUES):
         return "qualification"
@@ -238,7 +316,12 @@ def _priority(text: str, criterion_type: str) -> Tuple[str, str]:
     # because a skill keyword appears in the advert, but because the posting
     # directly instructs the holder of the role to perform the task.
     if re.match(
-        r"^\s*(?:you will|act as|provide|record|attempt to resolve)\b",
+        r"^\s*(?:you will|act as|provide|record|attempt to resolve|build|enhance|design|develop|"
+        r"implement|contribute|participate|collaborate|write|integrate|maintain|troubleshoot)\b",
+        text,
+        re.IGNORECASE,
+    ) or re.search(
+        r"\bwill\s+(?:contribute|build|enhance|design|develop|implement|participate|collaborate|write|integrate)\b",
         text,
         re.IGNORECASE,
     ):
@@ -382,21 +465,22 @@ def extract_job_criteria(job_description: str) -> Tuple[List[dict], List[dict]]:
     """
     requirements, excluded, seen = [], [], set()
     for sentence in split_into_sentences(job_description):
-        entities = _unique_entities(sentence)
         normalized = re.sub(r"\s+", " ", sentence).strip()
         key = normalized.casefold().strip(" .;:-")
         if not key or key in seen:
             continue
         seen.add(key)
 
-        if _is_employer_benefit(normalized):
+        exclusion_reason = _job_exclusion_reason(normalized)
+        if exclusion_reason:
             excluded.append({
                 "statement": normalized,
-                "category": "employer benefit",
-                "reason": "Employer-provided benefit or compensation; not a candidate qualification or responsibility."
+                "category": "job posting context",
+                "reason": exclusion_reason,
             })
             continue
 
+        entities = _unique_entities(sentence)
         lowered = normalized.casefold()
         has_requirement_signal = bool(entities) or any(
             cue in lowered for cue in (
@@ -440,9 +524,22 @@ def _looks_like_cv_heading(text: str) -> bool:
 
 
 def _is_skills_list(text: str) -> bool:
-    lowered = text.casefold()
+    """Recognize common CV skill-section labels without classifying prose as a list."""
+    lowered = re.sub(r"\s+", " ", text.casefold()).strip()
+    if re.search(
+        r"^(?:technical )?skills?\s*:?$|^(?:technical )?skills?\s*:",
+        lowered,
+    ):
+        return True
+    if re.search(
+        r"^(?:technologies|technical skills|core competencies|programming languages)\s*:?$|"
+        r"^(?:technologies|technical skills|core competencies|programming languages)\s*:",
+        lowered,
+    ):
+        return True
     return any(label in lowered for label in (
-        "tools used:", "languages:", "frameworks", "databases:", "tools:"
+        "tools used:", "languages:", "frameworks", "databases:", "tools:",
+        "cloud & databases:", "devops & tools:", "frameworks & libraries:",
     ))
 
 
@@ -562,7 +659,7 @@ def extract_cv_evidence(cv_text: str) -> List[dict]:
             evidence_type = "heading_or_title"
         elif _is_skills_list(sentence):
             evidence_type = "skills_list"
-        elif any(cue in sentence.casefold() for cue in ACTION_CUES):
+        elif _has_action_cue(sentence):
             evidence_type = "action_statement"
         else:
             evidence_type = "context"
@@ -572,10 +669,12 @@ def extract_cv_evidence(cv_text: str) -> List[dict]:
         if len(chunk.strip()) < 18:
             continue
         lowered = chunk.casefold()
-        if _is_skills_list(chunk):
-            evidence_type = "skills_list"
-        elif any(cue in lowered for cue in ACTION_CUES):
+        # A project window containing both an action and its "Tools Used"
+        # line is evidence of applying those tools, not merely a skills list.
+        if _has_action_cue(chunk):
             evidence_type = "action_statement"
+        elif _is_skills_list(chunk):
+            evidence_type = "skills_list"
         elif _CV_DATE_PATTERN.search(chunk) and len(chunk.splitlines()) > 1:
             evidence_type = "experience_context"
         elif _looks_like_cv_heading(chunk):
@@ -676,6 +775,116 @@ def _semantic_entity_overlap(
     best_per_requirement = similarities.max(dim=1).values
     return float(best_per_requirement.mean().item())
 
+_EDUCATION_MONTH_PATTERN = (
+    r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|"
+    r"jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)"
+)
+_EDUCATION_DATE_TOKEN_PATTERN = (
+    rf"(?:{_EDUCATION_MONTH_PATTERN}\.?\s+)?(?:19|20)\d{{2}}"
+)
+_EDUCATION_DATE_RANGE_PATTERN = re.compile(
+    rf"\b(?P<start>{_EDUCATION_DATE_TOKEN_PATTERN})\s*(?:[-–—]|to)\s*"
+    rf"(?P<end>{_EDUCATION_DATE_TOKEN_PATTERN}|present|current|ongoing)\b",
+    re.IGNORECASE,
+)
+_EDUCATION_IN_PROGRESS_PATTERN = re.compile(
+    r"\b(?:in progress|currently enrolled|currently pursuing|pursuing a degree|"
+    r"studying toward|expected graduation|expected completion|degree in progress)\b",
+    re.IGNORECASE,
+)
+_EDUCATION_COMPLETED_PATTERN = re.compile(
+    r"\b(?:graduated|degree awarded|degree conferred|graduation completed|"
+    r"earned (?:a )?(?:bachelor|baccalaureate)|completed (?:a )?(?:bachelor|baccalaureate))\b",
+    re.IGNORECASE,
+)
+
+
+def _education_completion_status(text: str, anchor_start: int, anchor_end: int):
+    """Return True for completed, False for in-progress, or None if unproven.
+
+    Only dates and completion wording close to the specific education entry are
+    considered. This avoids treating a current master's program as the status
+    of a separate, completed bachelor's program in the same CV excerpt.
+    """
+    context_start = max(0, anchor_start - 150)
+    context_end = min(len(text), anchor_end + 150)
+    nearby = text[context_start:context_end]
+
+    ranges = [
+        match for match in _EDUCATION_DATE_RANGE_PATTERN.finditer(text)
+        if match.end() >= context_start and match.start() <= context_end
+    ]
+    if ranges:
+        # Prefer the date range following this education entry. A preceding
+        # range may belong to a different programme listed immediately above.
+        following = [
+            match for match in ranges
+            if anchor_end <= match.start() <= anchor_end + 180
+        ]
+        preceding = [
+            match for match in ranges
+            if anchor_start - 180 <= match.end() <= anchor_start
+        ]
+        if following:
+            associated = min(following, key=lambda match: match.start() - anchor_end)
+        elif preceding:
+            associated = max(preceding, key=lambda match: match.end())
+        else:
+            associated = min(
+                ranges,
+                key=lambda match: min(
+                    abs(anchor_start - match.end()),
+                    abs(match.start() - anchor_end),
+                ),
+            )
+        if associated.group("end").casefold() in {"present", "current", "ongoing"}:
+            return False
+        return True
+
+    if _EDUCATION_IN_PROGRESS_PATTERN.search(nearby):
+        return False
+    if _EDUCATION_COMPLETED_PATTERN.search(nearby):
+        return True
+    return None
+
+
+def _has_completed_relevant_university_study(text: str, requirement_text: str) -> bool:
+    """Find a clearly identified, completed relevant university programme.
+
+    When the CV omits the award title, a relevant faculty/programme and its
+    completed date range support an inferred bachelor's-level qualification.
+    The assessment reason must disclose that the degree title was inferred.
+    """
+    field_clause = re.search(
+        r"\bdegree\b\s+in\s+(.+?)(?:\s*,?\s+or equivalent\b|$)",
+        requirement_text,
+        re.IGNORECASE,
+    )
+    if not field_clause:
+        return False
+
+    target_fields = [
+        re.sub(r"^(?:a|an)\s+", "", field.strip())
+        for field in re.split(r",|\bor\b", field_clause.group(1), flags=re.IGNORECASE)
+        if field.strip() and not re.search(r"\b(?:related|relevant)\s+field\b", field, re.IGNORECASE)
+    ]
+    education_cue = re.search(
+        r"\b(faculty|university|college|institute|school)\b",
+        text,
+        re.IGNORECASE,
+    )
+    if not education_cue:
+        return False
+
+    for field in target_fields:
+        match = re.search(rf"\b{re.escape(field)}\b", text, re.IGNORECASE)
+        if not match:
+            continue
+        if _education_completion_status(text, match.start(), match.end()) is True:
+            return True
+    return False
+
+
 def _evidence_support_level(requirement_text: str, evidence: dict) -> str:
     """Return direct, contextual, or none using source-grounded task evidence.
 
@@ -689,6 +898,78 @@ def _evidence_support_level(requirement_text: str, evidence: dict) -> str:
 
     def has(patterns) -> bool:
         return any(re.search(pattern, text, re.IGNORECASE) for pattern in patterns)
+
+    if re.search(r"\b(collaborat\w*|teamwork|cross[- ]functional)\b", requirement):
+        team_action = has((
+            r"\b(collaborat(?:e|es|ed|ing)|teamwork|worked in a team|team-based|"
+            r"shared tasks|regular feedback|jointly worked)\b",
+        ))
+        if team_action:
+            named_groups = [
+                group for group in (
+                    "product management", "qa", "devops", "engineering teams"
+                )
+                if re.search(rf"\b{re.escape(group)}\b", requirement)
+            ]
+            if named_groups and all(
+                re.search(rf"\b{re.escape(group)}\b", quote)
+                for group in named_groups
+            ):
+                return "direct"
+            return "contextual"
+
+    # A degree is a factual qualification, not an action statement. It can be
+    # established by an education entry even when CV extraction classifies the
+    # excerpt as ordinary context rather than an action_statement.
+    bachelor_requirement = bool(re.search(
+        r"\b(?:bachelor'?s|baccalaureate)\s+degree\b",
+        requirement,
+    ))
+    if bachelor_requirement:
+        degree_match = re.search(
+            r"\b(?:bachelor(?:'s)?|baccalaureate)\b",
+            quote,
+        )
+        field_clause = re.search(
+            r"\bdegree\b\s+in\s+(.+?)(?:\s*,?\s+or equivalent\b|$)",
+            requirement,
+        )
+        target_fields = []
+        if field_clause:
+            for field in re.split(r",|\bor\b", field_clause.group(1)):
+                normalized_field = re.sub(r"^(?:a|an)\s+", "", field.strip())
+                if normalized_field and not re.search(
+                    r"\b(?:related|relevant)\s+field\b",
+                    normalized_field,
+                ):
+                    target_fields.append(normalized_field)
+
+        matching_field = next(
+            (
+                match for field in target_fields
+                if (match := re.search(rf"\b{re.escape(field)}\b", quote, re.IGNORECASE))
+            ),
+            None,
+        )
+        if degree_match and (not target_fields or matching_field):
+            anchor = matching_field or degree_match
+            completion_status = _education_completion_status(
+                quote, anchor.start(), anchor.end()
+            )
+            # A matching bachelor credential without proof that the programme
+            # ended is contextual, not a completed qualification.
+            return "direct" if completion_status is True else "contextual"
+
+        if degree_match:
+            # The CV names a bachelor's degree, but not a requested discipline.
+            return "contextual"
+
+        if _has_completed_relevant_university_study(quote, requirement):
+            # A clearly identified, completed relevant university faculty
+            # programme is accepted as inferred bachelor's-level evidence.
+            # Keep this distinct from an explicitly named degree.
+            return "inferred"
+        return "none"
 
     if re.search(r"\benglish\b|language proficiency", requirement):
         explicitly_named = bool(re.search(r"\benglish\b", quote))
@@ -718,22 +999,101 @@ def _evidence_support_level(requirement_text: str, evidence: dict) -> str:
         or "video conferencing" in requirement
         or "video and audio" in requirement
     ):
-        return "direct" if has((
-            r"\b(audio[- ]visual|a/v|av equipment|video conferencing|video conference)\b",
-            r"\b(projector|microphone|conference room|display setup|sound system)\b",
-        )) else "none"
+        av_mention = has((
+            r"\b(audio[- ]visual|a/v|av equipment|video[- ]conferenc(?:e|ing)s?)\b",
+            r"\b(projector|microphone|display setup|sound system|conference room "
+            r"(?:av )?(?:equipment|system|setup|hardware))\b",
+        ))
+        # Keep the activity and AV object close together. A CV paragraph that
+        # separately mentions "managed a team" and "conference room" should
+        # not become proof of AV support.
+        av_action = (
+            r"\b(set ?up|configured|programmed|tested|monitored|operated|supported|"
+            r"troubleshot|installed|maintained|prepared|provided|coordinated|managed)\b"
+        )
+        av_object = (
+            r"\b(audio[- ]visual|a/v|av equipment|video[- ]conferenc(?:e|ing)s?|"
+            r"projectors?|microphones?|speakers?|display setup|sound system|"
+            r"conference room (?:av )?(?:equipment|system|setup|hardware))\b"
+        )
+        av_task = bool(
+            re.search(
+                rf"(?:{av_action})[^.!?;]{{0,60}}(?:{av_object})|"
+                rf"(?:{av_object})[^.!?;]{{0,60}}(?:{av_action})",
+                text,
+                re.IGNORECASE,
+            )
+        )
+        if av_mention and av_task:
+            return "direct"
+        if av_mention and evidence.get("evidence_type") in (
+            "skills_list", "experience_context", "context_window"
+        ):
+            return "contextual"
+        return "none"
 
     if "network" in requirement:
-        return "direct" if has((
-            r"\b(network|networking|tcp/?ip|dns|dhcp|router|switch|lan|wan)\b",
-            r"\b(firewall|vpn|subnet|ethernet|wi[ -]?fi|wireless|osi model)\b",
-        )) else "none"
+        network_mention = has((
+            r"\b(networking|computer network|tcp/?ip|dns|dhcp|router|switch|lan|wan)\b",
+            r"\b(firewall|vpn|subnet|ethernet|wi[ -]?fi|wireless|osi model|network connectivity)\b",
+        ))
+        network_action = (
+            r"\b(configur(?:e|es|ed|ing)|administer(?:s|ed|ing)|troubleshoot(?:s|ed|ing)?|"
+            r"diagnos(?:e|es|ed|ing)|monitor(?:s|ed|ing)?|manag(?:e|es|ed|ing)|"
+            r"maintain(?:s|ed|ing)?|install(?:s|ed|ing)?|secur(?:e|es|ed|ing)|"
+            r"design(?:s|ed|ing)|deploy(?:s|ed|ing)|set ?up)\b"
+        )
+        network_object = (
+            r"\b(tcp/?ip|dns|dhcp|routers?|switches|lan|wan|firewalls?|vpns?|"
+            r"subnets?|ethernet|wi[ -]?fi|wireless|osi model|network connectivity)\b"
+        )
+        network_task = bool(
+            re.search(
+                rf"(?:{network_action})[^.!?;]{{0,80}}(?:{network_object})|"
+                rf"(?:{network_object})[^.!?;]{{0,80}}(?:{network_action})",
+                text,
+                re.IGNORECASE,
+            )
+        )
+        if network_task:
+            return "direct"
+        if network_mention and evidence.get("evidence_type") in (
+            "skills_list", "experience_context", "context_window"
+        ):
+            return "contextual"
+        return "none"
 
     if "mailbox" in requirement or "ola" in requirement or "sla" in requirement:
-        return "direct" if has((
-            r"\b(mailbox|shared mailbox|ola|sla|service level agreement)\b",
-            r"\b(monitored|monitoring|managed|tracked) (?:the )?(?:mailbox|sla|ola|service levels?)\b",
-        )) else "none"
+        service_level_mention = has((
+            r"\b(shared )?mailboxes?\b|\b(?:ola|sla)s?\b|"
+            r"\bservice level agreements?\b|\bservice levels?\b",
+        ))
+        service_level_action = (
+            r"\b(manag(?:e|es|ed|ing)|monitor(?:s|ed|ing)?|track(?:s|ed|ing)?|"
+            r"follow(?:s|ed|ing)?|maintain(?:s|ed|ing)?|review(?:s|ed|ing)?|"
+            r"administer(?:s|ed|ing)?|measur(?:e|es|ed|ing))\b"
+        )
+        service_level_object = (
+            r"\b(shared )?mailboxes?\b|\b(?:ola|sla)s?\b|"
+            r"\bservice level agreements?\b|\bservice levels?\b"
+        )
+        # Group each alternative explicitly. Without these non-capturing
+        # groups, the regex alternation can match an object mention alone.
+        service_level_activity = bool(
+            re.search(
+                rf"(?:{service_level_action})[^.!?;]{{0,60}}(?:{service_level_object})|"
+                rf"(?:{service_level_object})[^.!?;]{{0,60}}(?:{service_level_action})",
+                text,
+                re.IGNORECASE,
+            )
+        )
+        if service_level_mention and service_level_activity:
+            return "direct"
+        if service_level_mention and evidence.get("evidence_type") in (
+            "skills_list", "experience_context", "context_window"
+        ):
+            return "contextual"
+        return "none"
 
     incident_logging_present = has((
         r"\b(record(?:ed|ing)?|log(?:ged|ging)?|track(?:ed|ing)?)\b.{0,40}\bincidents?\b",
@@ -754,6 +1114,24 @@ def _evidence_support_level(requirement_text: str, evidence: dict) -> str:
                 ))
                 return "direct" if support_environment and troubleshooting_task else "contextual"
             return "direct"
+
+    # Software-engineering production troubleshooting should not require an
+    # IT help-desk label. The task and the production environment are the
+    # relevant evidence for this qualification.
+    if "troubleshoot" in requirement and "production" in requirement:
+        production_environment = has((r"\bproduction\b",))
+        staging_environment = has((r"\bstaging\b",))
+        troubleshooting_action = has((
+            r"\b(troubleshoot(?:s|ed|ing)?|investigat(?:e|es|ed|ing)|"
+            r"debug(?:s|ged|ging)?|diagnos(?:e|es|ed|ing)|root cause)\b",
+        ))
+        if production_environment and troubleshooting_action:
+            return "direct"
+        if troubleshooting_action and (staging_environment or not production_environment):
+            # General/support or staging troubleshooting is transferable,
+            # but it does not establish experience in production.
+            return "contextual"
+        return "none"
 
     if "troubleshoot" in requirement or "support environment" in requirement:
         support_environment = has((
@@ -789,11 +1167,18 @@ def _evidence_support_level(requirement_text: str, evidence: dict) -> str:
         or "point of contact" in requirement
         or "first-line support" in requirement
     ):
+        # Generic "communication" or "presented" wording is not proof of
+        # user-facing support. Require a named audience or a concrete user
+        # assistance interaction.
         if has((
-            r"\b(communicat(?:ed|ing|ion)|interact(?:ed|ing)|present(?:ed|ing))\b",
-            r"\b(taught|teaching|advised|assisted|supported) (?:students|customers|clients|users)\b",
-            r"\b(customer[- ]facing|client[- ]facing|user[- ]facing)\b",
-            r"\b(handled|answered) (?:customer|client|user) (?:questions|inquiries|calls)\b",
+            r"\bcommunicat(?:ed|ing)\s+(?:directly\s+)?with\s+(?:end[- ]?users?|users?|customers?|clients?)\b",
+            r"\binteract(?:ed|ing)\s+with\s+(?:end[- ]?users?|users?|customers?|clients?)\b",
+            r"\b(taught|teaching|advised|assisted|supported|helped|served)\s+"
+            r"(?:students|customers|clients|users|end[- ]?users)\b",
+            r"\b(handled|answered|resolved|processed)\s+(?:customer|client|user|end[- ]?user)\s+"
+            r"(?:questions|inquiries|calls|requests|issues|tickets)\b",
+            r"\bprovided\s+(?:technical\s+)?(?:support|assistance|guidance)\s+to\s+"
+            r"(?:users|customers|clients|end[- ]?users)\b",
         )):
             return "direct"
         if has((
@@ -822,6 +1207,143 @@ def _evidence_support_level(requirement_text: str, evidence: dict) -> str:
     return "none"
 
 
+
+TECHNICAL_ENTITY_TYPES = {
+    "technical skill", "software", "tool", "methodology", "language",
+}
+
+# These are generic category words, not named technologies. Excluding them
+# prevents a sentence about "software development" from proving a specific
+# support or engineering capability merely because it contains "software".
+GENERIC_TECHNICAL_ENTITY_NAMES = {
+    "software", "hardware", "technology", "technologies",
+    "application", "applications", "system", "systems",
+    "tool", "tools", "platform", "platforms",
+    "software development", "hardware problems",
+}
+
+
+def _normalize_technical_entity(value: str) -> str:
+    """Normalize punctuation, versions, common plurals, and REST/RESTful variants."""
+    value = re.sub(r"\s+v?\d+(?:[./]\d+)*$", "", value.casefold().strip())
+    tokens = re.findall(r"[a-z0-9]+(?:[+#]+)?", value)
+    normalized = []
+    for token in tokens:
+        if token == "restful":
+            token = "rest"
+        elif token == "apis":
+            token = "api"
+        elif token.endswith("ies") and len(token) > 4:
+            token = token[:-3] + "y"
+        normalized.append(token)
+    return "".join(normalized)
+
+
+def _explicit_technical_entity_matches(requirement: dict, evidence: dict) -> Tuple[List[str], List[str]]:
+    """
+    Compare named technical entities from GLiNER against the original CV text.
+
+    The vocabulary remains model-extracted rather than a hardcoded technology
+    list. Generic category words such as "software" are not treated as named
+    technologies; exact matching is reserved for standalone requirements.
+    """
+    required = []
+    seen = set()
+    generic = {_normalize_technical_entity(item) for item in GENERIC_TECHNICAL_ENTITY_NAMES}
+    for entity in requirement.get("entities", []):
+        entity_type = (entity.get("type") or "").casefold()
+        name = (entity.get("text") or "").strip()
+        normalized = _normalize_technical_entity(name)
+        if (
+            entity_type in TECHNICAL_ENTITY_TYPES
+            and normalized
+            and normalized not in generic
+            and normalized not in seen
+        ):
+            required.append((name, normalized))
+            seen.add(normalized)
+
+    if not required:
+        return [], []
+
+    quote = evidence.get("quote") or evidence.get("text") or ""
+    source_tokens = re.findall(r"[a-z0-9]+(?:[+#]+)?", quote.casefold())
+    source_terms = set()
+    for start in range(len(source_tokens)):
+        for width in range(1, min(4, len(source_tokens) - start) + 1):
+            source_terms.add(_normalize_technical_entity(" ".join(source_tokens[start:start + width])))
+
+    matched = [
+        original
+        for original, normalized in required
+        if normalized in source_terms
+    ]
+    return matched, [original for original, _ in required]
+
+
+_EVIDENCE_MATCH_STOP_WORDS = frozenset({
+    "a", "an", "the", "and", "or", "of", "to", "for", "with", "from",
+    "that", "this", "is", "are", "be", "been", "being", "was", "were",
+    "as", "at", "by", "on", "in", "into", "within", "while", "under",
+    "over", "through", "using", "use", "experience", "experienced",
+    "strong", "skill", "skills", "ability", "able", "understanding",
+    "knowledge", "familiar", "familiarity", "proficiency", "proficient",
+    "modern", "practical", "role", "candidate", "requirement", "requirements",
+    "closely", "effectively", "high", "quality", "solution", "solutions",
+    "environment", "environments", "working", "work",
+})
+
+
+def _normalize_evidence_match_token(token: str) -> str:
+    """Apply light morphology for comparing ordinary words, not skill aliases."""
+    token = token.casefold()
+    if token.endswith("ies") and len(token) > 4:
+        return token[:-3] + "y"
+    if token.endswith("ing") and len(token) > 5:
+        token = token[:-3]
+        if len(token) > 2 and token[-1] == token[-2]:
+            token = token[:-1]
+        return token
+    if token.endswith("ed") and len(token) > 4:
+        token = token[:-2]
+        if len(token) > 2 and token[-1] == token[-2]:
+            token = token[:-1]
+        return token
+    if token.endswith("ive") and len(token) > 6:
+        return token[:-3] + "at"
+    if token.endswith("s") and len(token) > 4:
+        return token[:-1]
+    if token.endswith("e") and len(token) > 5:
+        return token[:-1]
+    return token
+
+
+def _evidence_content_tokens(text: str) -> set:
+    tokens = re.findall(r"[a-z0-9]+", text.casefold())
+    return {
+        normalized
+        for token in tokens
+        if token not in _EVIDENCE_MATCH_STOP_WORDS
+        for normalized in [_normalize_evidence_match_token(token)]
+        if len(normalized) > 1
+    }
+
+
+def _requirement_evidence_coverage(requirement_text: str, evidence_text: str) -> float:
+    """Measure content-word coverage; semantic similarity alone never suffices."""
+    required = _evidence_content_tokens(requirement_text)
+    available = _evidence_content_tokens(evidence_text)
+    if not required:
+        return 0.0
+
+    # SaaS is a deployment model, not a synonym for an enterprise application.
+    # Do not infer it from generic references to enterprise platforms.
+    if "saas" in required and "saas" not in available:
+        return 0.0
+
+    return len(required & available) / len(required)
+
+
 def _assess_evidence(
     requirement: dict,
     evidence: dict,
@@ -834,20 +1356,78 @@ def _assess_evidence(
     if evidence_type == "heading_or_title":
         return "Missing", "title_only_not_evidence", 0.0
 
-    support_level = _evidence_support_level(requirement.get("requirement", ""), evidence)
+    requirement_text = requirement.get("requirement", "")
+    support_level = _evidence_support_level(requirement_text, evidence)
+    if (
+        support_level == "direct"
+        and re.search(r"\b(?:bachelor'?s|baccalaureate)\s+degree\b", requirement_text, re.IGNORECASE)
+    ):
+        # A completed degree is a factual credential; it does not need to be
+        # expressed as an action statement to qualify as direct evidence.
+        return "Full Match", "direct_source_grounded_task_evidence", 80.0
+
+    if (
+        support_level == "inferred"
+        and re.search(r"\b(?:bachelor'?s|baccalaureate)\s+degree\b", requirement_text, re.IGNORECASE)
+    ):
+        # The CV identifies a relevant university faculty/programme and a
+        # completed date range, but does not state the award title explicitly.
+        return "Full Match", "inferred_bachelor_from_completed_relevant_university_study", 80.0
+
     if support_level == "contextual":
         # Customer-facing roles, software debugging, and English CV text are
         # useful transferable context, not proof of the exact job criterion.
         return "Partial Match", "contextual_transferable_evidence", 50.0
 
+    # A REST API action is direct only when every other named technology in the
+    # same requirement is also present. This prevents a REST-only passage from
+    # satisfying a broader Java/Spring + REST requirement.
+    requirement_text_for_api = requirement.get("requirement", "")
+    quote_text_for_api = evidence.get("quote") or evidence.get("text") or ""
+    if re.search(r"\brest(?:ful)?\s+apis?\b", requirement_text_for_api, re.IGNORECASE):
+        api_present = bool(re.search(r"\brest(?:ful)?\s+apis?\b", quote_text_for_api, re.IGNORECASE))
+        api_action = bool(re.search(
+            r"\b(build|built|building|develop|developed|developing|implement|implemented|"
+            r"implementing|create|created|creating|consume|consumed|consuming|maintain|maintained)\b",
+            quote_text_for_api,
+            re.IGNORECASE,
+        ))
+        if api_present and api_action:
+            api_matched, api_required = _explicit_technical_entity_matches(requirement, evidence)
+            all_named_technologies_present = (
+                not api_required or len(api_matched) == len(api_required)
+            )
+            if all_named_technologies_present and evidence_type == "action_statement":
+                if api_required:
+                    return "Full Match", "explicit_named_technical_skills_in_action_evidence", 80.0
+                return "Full Match", "direct_source_grounded_task_evidence", 80.0
+            if api_present and evidence_type in (
+                "skills_list", "experience_context", "context_window", "context"
+            ):
+                return "Partial Match", "explicit_but_limited_or_context_only_evidence", 50.0
+
     if support_level == "direct":
         quote = (evidence.get("quote") or evidence.get("text") or "").casefold()
         requirement_text = requirement.get("requirement", "").casefold()
+        # Grouped labels (e.g. "Language proficiency") can hide qualifiers
+        # from the original job post (e.g. "spoken and written"). Preserve and
+        # inspect those source statements when applying criterion-specific rules.
+        original_requirement_text = " ".join(
+            [requirement_text]
+            + list(requirement.get("source_statements", []))
+            + [
+                f"{item.get('requirement', '')} {item.get('source_text', '')}"
+                for item in requirement.get("source_details", [])
+            ]
+        ).casefold()
 
-        if "english" in requirement_text:
+        if "english" in original_requirement_text or "language proficiency" in requirement_text:
             speaks = bool(re.search(r"\b(spoken|speaking)\b", quote))
             writes = bool(re.search(r"\b(written|writing)\b", quote))
-            asks_both = "spoken" in requirement_text and "written" in requirement_text
+            asks_both = (
+                re.search(r"\bspoken\b", original_requirement_text)
+                and re.search(r"\bwritten\b", original_requirement_text)
+            )
             if asks_both and not (speaks and writes):
                 return "Partial Match", "explicit_english_level_but_modes_not_both_proven", 60.0
             if asks_both and speaks and writes:
@@ -859,6 +1439,63 @@ def _assess_evidence(
 
     if requirement.get("criterion_type") == "responsibility" and evidence_type == "skills_list":
         return "Missing", "skills_list_does_not_demonstrate_responsibility", 0.0
+
+    # Exact named-technology matching is for individual requirements only.
+    # Grouped capabilities (notably ID 11's troubleshooting/incident criterion)
+    # combine different duties and tool references; treating every extracted
+    # entity in that group as a required technology creates false evidence.
+    group_key = requirement.get("group_key")
+    is_standalone_requirement = not group_key or group_key.startswith("standalone:")
+    if is_standalone_requirement:
+        matched_technical, required_technical = _explicit_technical_entity_matches(
+            requirement, evidence
+        )
+    else:
+        matched_technical, required_technical = [], []
+
+    if required_technical:
+        if not matched_technical:
+            requirement_text = requirement.get("requirement", "").casefold()
+            quote_text = (evidence.get("quote") or evidence.get("text") or "").casefold()
+            if "saas" not in requirement_text or re.search(r"\bsaas\b", quote_text):
+                semantic_technical_overlap = _semantic_entity_overlap(
+                    requirement, evidence, entity_embeddings, entity_indices
+                )
+                if (
+                    semantic_technical_overlap >= 0.72
+                    and similarity >= 0.48
+                    and evidence_type in (
+                        "action_statement", "experience_context", "context_window", "skills_list"
+                    )
+                ):
+                    return (
+                        "Partial Match",
+                        "semantically_related_technical_entities",
+                        50.0,
+                    )
+            return "Missing", "no_exact_named_technical_entity_evidence", 0.0
+        coverage = len(matched_technical) / len(required_technical)
+        if evidence_type == "skills_list":
+            return "Partial Match", "named_skill_list_without_proficiency_depth", 50.0
+        if evidence_type in ("experience_context", "context_window"):
+            return "Partial Match", "named_technical_skill_in_experience_context", 50.0
+        if evidence_type == "action_statement" and coverage >= 1.0:
+            return "Full Match", "explicit_named_technical_skills_in_action_evidence", 80.0
+        return "Partial Match", "partial_named_technical_skill_overlap", 50.0
+
+    if not required_technical:
+        quote_text = evidence.get("quote") or evidence.get("text") or ""
+        lexical_coverage = _requirement_evidence_coverage(
+            requirement.get("requirement", ""), quote_text
+        )
+        if (
+            evidence_type == "action_statement"
+            and similarity >= 0.72
+            and lexical_coverage >= 0.80
+        ):
+            return "Full Match", "lexical_overlap_in_action_evidence", 80.0
+        if similarity >= 0.60 and lexical_coverage >= 0.40:
+            return "Partial Match", "lexical_overlap_in_source_context", 50.0
 
     # Generic entity alignment is used only for criteria without a specialized
     # evidence rule. Similarity retrieves passages; it does not establish a match.
@@ -889,6 +1526,63 @@ def _calculate_weighted_match_score(requirement_details: List[dict]) -> float:
         weighted_total += float(item.get("score", 0) or 0) * weight
         total_weight += weight
     return round(weighted_total / total_weight, 2) if total_weight else 0.0
+
+
+def _aggregate_relevant_evidence(
+    evidence: List[dict],
+    similarities: List[float],
+    min_similarity: float = 0.30,
+    max_passages: int = 4,
+):
+    """Combine relevant CV excerpts as partial-only supporting context."""
+    ranked = sorted(
+        (
+            (index, float(score))
+            for index, score in enumerate(similarities)
+            if score >= min_similarity
+            and evidence[index].get("evidence_type") != "heading_or_title"
+        ),
+        key=lambda item: item[1],
+        reverse=True,
+    )
+    selected = []
+    seen = set()
+    for index, score in ranked:
+        item = evidence[index]
+        quote = item.get("quote") or item.get("text") or ""
+        normalized = re.sub(r"\s+", " ", quote.casefold()).strip()
+        if not normalized or normalized in seen:
+            continue
+        seen.add(normalized)
+        selected.append((item, score))
+        if len(selected) >= max_passages:
+            break
+
+    if len(selected) < 2:
+        return None, 0.0
+
+    combined_text = "\n[Separate CV excerpt]\n".join(
+        item.get("quote") or item.get("text") or ""
+        for item, _ in selected
+    )
+    combined_entities = []
+    seen_entities = set()
+    for item, _ in selected:
+        for entity in item.get("entities", []):
+            key = ((entity.get("text") or "").casefold(), (entity.get("type") or "").casefold())
+            if key[0] and key not in seen_entities:
+                seen_entities.add(key)
+                combined_entities.append(entity)
+
+    return ({
+        "label": "Combined relevant CV excerpts",
+        "quote": combined_text,
+        "text": combined_text,
+        "evidence_type": "context_window",
+        "entities": combined_entities,
+        "combined_passages": len(selected),
+    }, max(score for _, score in selected))
+
 
 def calculate_hybrid_match_score(job_description: str, cv_text: str) -> dict:
     """Group related job duties, retrieve CV evidence, and score with Ollama-compatible weights."""
@@ -1019,6 +1713,25 @@ def calculate_hybrid_match_score(job_description: str, cv_text: str) -> dict:
             best_evidence = evidence[best_idx]
             status, strength, points = assessed[best_idx]
 
+            combined_evidence, combined_similarity = _aggregate_relevant_evidence(
+                evidence,
+                [float(value.item()) for value in best_similarity_per_evidence],
+            )
+            if combined_evidence is not None and status != "Full Match":
+                combined_status, combined_reason, combined_points = _assess_evidence(
+                    grouped_assessment_requirement,
+                    combined_evidence,
+                    combined_similarity,
+                    entity_embeddings,
+                    entity_indices,
+                )
+                if combined_status != "Missing":
+                    status = "Partial Match"
+                    strength = "combined_passages_partial_only"
+                    points = 50.0
+                    best_evidence = combined_evidence
+                    best_similarity = combined_similarity
+
             closest_idx = max(
                 candidate_indices,
                 key=lambda index: float(best_similarity_per_evidence[index].item()),
@@ -1058,6 +1771,11 @@ def calculate_hybrid_match_score(job_description: str, cv_text: str) -> dict:
             )
         elif strength == "explicit_english_level_but_modes_not_both_proven":
             note = "The CV states an English level, but does not separately establish both spoken and written proficiency."
+        elif strength == "combined_passages_partial_only":
+            note = (
+                "Relevant evidence appears across separate CV excerpts. These passages are combined "
+                "for review but capped at Partial Match because they may refer to different roles or projects."
+            )
         elif status == "Partial Match":
             note = "The CV supports part of this criterion, but does not establish the full requested depth or responsibility."
         else:
@@ -1092,8 +1810,17 @@ def calculate_hybrid_match_score(job_description: str, cv_text: str) -> dict:
             "alternative_evidence": alternatives,
         })
 
+    # Preserve the Ollama-compatible 0–80 weighted points for comparison,
+    # but also expose a conventional 0–100 percentage. A Full Match is 80
+    # points, so displaying the raw value with a '%' sign understates the
+    # normalized compatibility and makes a perfect result look like 80%.
     score = _calculate_weighted_match_score(requirement_details)
+    compatibility_percent = round(score / 80.0 * 100.0, 2)
     required_score = round(required_total / required_count, 2) if required_count else None
+    required_only_percent = (
+        round(required_score / 80.0 * 100.0, 2)
+        if required_score is not None else None
+    )
     coverage = round(evidence_covered / len(requirements) * 100, 2)
     source_statement_count = sum(len(item.get("source_statements", [])) for item in requirements)
 
@@ -1104,7 +1831,11 @@ def calculate_hybrid_match_score(job_description: str, cv_text: str) -> dict:
         "Partial matches can include transferable evidence, which must be reviewed by a human."
     )
     return {
+        # "score" remains the historical Ollama-compatible point value (0–80).
         "score": score,
+        "ollama_compatible_score": score,
+        "score_scale_max": 80.0,
+        "compatibility_percent": compatibility_percent,
         "evidence_coverage": coverage,
         "evidence_covered_count": evidence_covered,
         "requirements_count": len(requirements),
@@ -1115,6 +1846,7 @@ def calculate_hybrid_match_score(job_description: str, cv_text: str) -> dict:
         "missing": missing,
         "required_without_evidence": required_without_evidence,
         "required_only_score": required_score,
+        "required_only_percent": required_only_percent,
         "required_count": required_count,
         "match_results": requirement_details,
         "requirements": requirements,
@@ -1142,13 +1874,55 @@ def evaluate_bias(cv_text: str) -> dict:
     }
 
 
+def _extract_phone_number(text: str) -> str:
+    """Extract Romanian mobile numbers even when digits are separated by spaces."""
+    pattern = re.compile(
+        r"(?<!\d)(?:\+40|0040)?[\s().-]*0?[237](?:[\s().-]*\d){8}(?!\d)"
+    )
+    match = pattern.search(text)
+    if not match:
+        return "Unspecified"
+
+    raw = match.group(0).strip()
+    compact = re.sub(r"[^\d+]", "", raw)
+    if compact.startswith("0040"):
+        return "+40" + compact[4:]
+    if compact.startswith("+40"):
+        return compact
+    digits = compact
+    if digits.startswith("40") and len(digits) == 11:
+        return "+" + digits
+    if len(digits) == 9 and digits[0] in "237":
+        return "0" + digits
+    return digits
+
+
+def _extract_candidate_name(lines: List[str]) -> str:
+    """Choose a plausible name from the opening CV lines, skipping headers/contact lines."""
+    ignored_exact = {
+        "resume", "curriculum vitae", "cv", "personal details", "contact",
+        "contact details", "profile", "about me",
+    }
+    for line in lines[:8]:
+        candidate = re.sub(r"\s+", " ", line).strip(" |•·")
+        lowered = candidate.casefold()
+        if not candidate or lowered in ignored_exact:
+            continue
+        if re.search(r"@|https?://|www\.|linkedin|github|portfolio", lowered):
+            continue
+        if re.search(r"\+?\d[\d\s().-]{7,}", candidate):
+            continue
+        words = re.findall(r"[A-Za-zÀ-ÖØ-öø-ÿ][A-Za-zÀ-ÖØ-öø-ÿ'’-]*", candidate)
+        if 2 <= len(words) <= 4 and not re.search(r"[:/]", candidate):
+            return candidate[:255]
+    return lines[0][:255] if lines else "Unknown Candidate"
+
+
 def extract_candidate_info(cv_text: str) -> dict:
     email_match = re.search(r"[\w.+-]+@[\w.-]+\.\w+", cv_text)
-    phone_match = re.search(r"(?:\+40|0040|0)?\s*([732][0-9]{8})\b", cv_text)
     lines = [line.strip() for line in cv_text.split("\n") if line.strip()]
-    name = lines[0] if lines else "Unknown Candidate"
     return {
-        "full_name": name[:255],
-        "email": email_match.group(0) if email_match else "Unspecified",
-        "phone": phone_match.group(0) if phone_match else "Unspecified"
+        "full_name": _extract_candidate_name(lines),
+        "email": email_match.group(0).casefold() if email_match else "Unspecified",
+        "phone": _extract_phone_number(cv_text),
     }
