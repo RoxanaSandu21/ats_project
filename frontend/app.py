@@ -110,8 +110,16 @@ def show_evaluation_details(bias_report, weighted_score=None, ollama_score=None)
 
                 excerpt = item.get("cv_evidence", "")
                 if excerpt:
-                    if item.get("evidence_strength") == "contextual_transferable_evidence":
+                    if item.get("evidence_strength") in (
+                        "computed_professional_software_experience_below_minimum",
+                        "computed_professional_software_experience_meets_minimum",
+                        "no_dated_professional_software_roles_found",
+                    ):
+                        st.markdown("**Calculated professional experience from CV role dates**")
+                    elif item.get("evidence_strength") == "contextual_transferable_evidence":
                         st.markdown("**Transferable CV context (not direct proof of the exact task)**")
+                    elif item.get("evidence_strength") == "component_coverage_partial":
+                        st.markdown("**Supporting excerpts by requirement component**")
                     else:
                         st.markdown("**Supporting CV excerpt**")
                     st.info(excerpt)
