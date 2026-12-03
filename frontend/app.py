@@ -8,7 +8,25 @@ st.set_page_config(page_title="ATS AI Evaluation", page_icon="📊", layout="wid
 st.title("📄 AI-Powered ATS & Algorithmic Fairness Analysis")
 st.write("Master's Project — GLiNER extraction, contextual semantic retrieval, and explainable CV-job evaluation.")
 
-menu = st.sidebar.selectbox("Navigation", ["Manage Jobs", "Evaluate Candidates"])
+def set_navigation(page):
+    st.session_state["navigation"] = page
+
+
+if "navigation" not in st.session_state:
+    st.session_state["navigation"] = "Manage Jobs"
+
+st.sidebar.markdown("### Navigation")
+for page in ["Manage Jobs", "Evaluate Candidates"]:
+    st.sidebar.button(
+        page,
+        key=f"navigate_{page.lower().replace(' ', '_')}",
+        use_container_width=True,
+        type="primary" if st.session_state["navigation"] == page else "secondary",
+        on_click=set_navigation,
+        args=(page,),
+    )
+
+menu = st.session_state["navigation"]
 
 
 def show_evaluation_details(bias_report, weighted_score=None):
