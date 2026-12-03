@@ -91,6 +91,14 @@ _ACTION_CUE_PATTERN = re.compile(
     r"\b(?:" + "|".join(re.escape(cue) for cue in ACTION_CUES) + r")\b",
     re.IGNORECASE,
 )
+_COMPONENT_ACTION_GERUND_PATTERN = re.compile(
+    r"^(?:building|enhancing|developing|designing|implementing|maintaining|"
+    r"integrating|writing|producing|participating|contributing|collaborating|"
+    r"managing|monitoring|supporting|providing|resolving|investigating|"
+    r"creating|deploying|configuring|assisting|performing|conducting|"
+    r"reviewing|validating|improving)\b",
+    re.IGNORECASE,
+)
 
 
 def _has_action_cue(text: str) -> bool:
@@ -1808,7 +1816,10 @@ def _split_requirement_components(requirement_text: str) -> List[str]:
             return []
         # Reject verb-led/action clauses. Such text describes one responsibility,
         # not a list of independent requirements.
-        if _ACTION_CUE_PATTERN.search(part):
+        if (
+            _ACTION_CUE_PATTERN.search(part)
+            or _COMPONENT_ACTION_GERUND_PATTERN.match(part)
+        ):
             return []
         if re.fullmatch(r"(?:a|an|the|of|with|for|to|and|or|other)", part, re.IGNORECASE):
             continue
