@@ -349,6 +349,13 @@ def _requirement_group_key(requirement: dict) -> str:
     )).casefold()
     category = requirement.get("category", "")
 
+    # Avoid scoring repeated descriptions of the same collaboration and
+    # problem-solving capabilities as separate requirements.
+    if re.search(r"\b(collaborat\w*|cross[- ]functional)\b", text):
+        return "cross_functional_collaboration"
+    if re.search(r"\b(problem[- ]solving|analytical skills|debugging skills)\b", text):
+        return "problem_solving_and_debugging"
+
     if category == "language" or re.search(r"\benglish\b|\bspoken and written\b", text):
         return "language"
     if re.search(r"\b(work under pressure|pressure|fast[- ]paced)\b", text):
@@ -393,6 +400,10 @@ _GROUP_LABELS = {
     "service_level_monitoring": "Mailbox and service-level monitoring",
     "language": "Language proficiency",
     "working_under_pressure": "Working under pressure",
+    "cross_functional_collaboration": (
+        "Cross-functional collaboration with Product Management, QA, DevOps, and engineering teams"
+    ),
+    "problem_solving_and_debugging": "Analytical problem-solving and debugging",
 }
 
 
@@ -847,6 +858,17 @@ _EDUCATION_COMPLETED_PATTERN = re.compile(
     re.IGNORECASE,
 )
 
+# Programme names for established engineering disciplines. These are academic
+# field aliases, not candidate-skill keywords; they are used only when the job
+# asks for an engineering or related degree and the CV shows a completed,
+# university-linked programme lasting at least three academic years.
+_RELATED_ENGINEERING_PROGRAM_PATTERN = re.compile(
+    r"\b(?:microelectronics|optoelectronics|nanotechnolog(?:y|ies)|electronics|"
+    r"telecommunications?|robotics|mechatronics|automation|electrical|electronic|"
+    r"mechanical|computer engineering|information technology|informatics)\b",
+    re.IGNORECASE,
+)
+
 _EXPERIENCE_SECTION_HEADING_PATTERN = re.compile(
     r"^(?:professional\s+experience|work\s+experience|employment\s+history|experience)\s*:?$",
     re.IGNORECASE,
@@ -1023,44 +1045,52 @@ def _build_professional_experience_evidence(cv_text: str) -> dict:
     }
 
 
-def _education_completion_status(text: str, anchor_start: int, anchor_end: int):
-    """Return True for completed, False for in-progress, or None if unproven.
-
-    Only dates and completion wording close to the specific education entry are
-    considered. This avoids treating a current master's program as the status
-    of a separate, completed bachelor's program in the same CV excerpt.
-    """
+def _education_associated_date_range(text: str, anchor_start: int, anchor_end: int):
+    """Find the date range most likely to belong to one education entry."""
     context_start = max(0, anchor_start - 150)
     context_end = min(len(text), anchor_end + 150)
-    nearby = text[context_start:context_end]
-
     ranges = [
         match for match in _EDUCATION_DATE_RANGE_PATTERN.finditer(text)
         if match.end() >= context_start and match.start() <= context_end
     ]
-    if ranges:
-        # Prefer the date range following this education entry. A preceding
-        # range may belong to a different programme listed immediately above.
-        following = [
-            match for match in ranges
-            if anchor_end <= match.start() <= anchor_end + 180
-        ]
-        preceding = [
-            match for match in ranges
-            if anchor_start - 180 <= match.end() <= anchor_start
-        ]
-        if following:
-            associated = min(following, key=lambda match: match.start() - anchor_end)
-        elif preceding:
-            associated = max(preceding, key=lambda match: match.end())
-        else:
-            associated = min(
-                ranges,
-                key=lambda match: min(
-                    abs(anchor_start - match.end()),
-                    abs(match.start() - anchor_end),
-                ),
-            )
+    if not ranges:
+        return None
+
+    # Prefer the date range following this entry. This matters when an ongoing
+    # master's programme and a completed bachelor's programme appear together.
+    following = [
+        match for match in ranges
+        if anchor_end <= match.start() <= anchor_end + 180
+    ]
+    preceding = [
+        match for match in ranges
+        if anchor_start - 180 <= match.end() <= anchor_start
+    ]
+    if following:
+        return min(following, key=lambda match: match.start() - anchor_end)
+    if preceding:
+        return max(preceding, key=lambda match: match.end())
+    return min(
+        ranges,
+        key=lambda match: min(
+            abs(anchor_start - match.end()),
+            abs(match.start() - anchor_end),
+        ),
+    )
+
+
+def _education_completion_status(text: str, anchor_start: int, anchor_end: int):
+    """Return True for completed, False for in-progress, or None if unproven.
+
+    Only dates and completion wording close to the specific education entry are
+    considered. This avoids treating a current master's programme as the status
+    of a separate, completed bachelor's programme in the same CV excerpt.
+    """
+    context_start = max(0, anchor_start - 150)
+    context_end = min(len(text), anchor_end + 150)
+    nearby = text[context_start:context_end]
+    associated = _education_associated_date_range(text, anchor_start, anchor_end)
+    if associated is not None:
         if associated.group("end").casefold() in {"present", "current", "ongoing"}:
             return False
         return True
@@ -1072,12 +1102,27 @@ def _education_completion_status(text: str, anchor_start: int, anchor_end: int):
     return None
 
 
-def _has_completed_relevant_university_study(text: str, requirement_text: str) -> bool:
-    """Find a clearly identified, completed relevant university programme.
+def _education_programme_duration_months(text: str, anchor_start: int, anchor_end: int) -> int:
+    """Return the duration of a dated education entry, or zero when unproven."""
+    associated = _education_associated_date_range(text, anchor_start, anchor_end)
+    if associated is None or associated.group("end").casefold() in {
+        "present", "current", "ongoing"
+    }:
+        return 0
+    start_index = _month_year_index(associated.group("start"))
+    end_index = _month_year_index(associated.group("end"))
+    if start_index is None or end_index is None or end_index < start_index:
+        return 0
+    return end_index - start_index + 1
 
-    When the CV omits the award title, a relevant faculty/programme and its
-    completed date range support an inferred bachelor's-level qualification.
-    The assessment reason must disclose that the degree title was inferred.
+
+def _has_completed_relevant_university_study(text: str, requirement_text: str) -> bool:
+    """Infer bachelor-level study only from a completed, relevant long-cycle programme.
+
+    An omitted award label may be inferred when the CV identifies a university-
+    linked programme in a requested field, with a completed date range of at
+    least three academic years. A short course or ongoing master's programme
+    is not treated as a completed bachelor's qualification.
     """
     field_clause = re.search(
         r"\bdegree\b\s+in\s+(.+?)(?:\s*,?\s+or equivalent\b|$)",
@@ -1092,22 +1137,60 @@ def _has_completed_relevant_university_study(text: str, requirement_text: str) -
         for field in re.split(r",|\bor\b", field_clause.group(1), flags=re.IGNORECASE)
         if field.strip() and not re.search(r"\b(?:related|relevant)\s+field\b", field, re.IGNORECASE)
     ]
-    education_cue = re.search(
-        r"\b(faculty|university|college|institute|school)\b",
-        text,
-        re.IGNORECASE,
+    engineering_requested = any(
+        "engineering" in field.casefold() for field in target_fields
     )
-    if not education_cue:
-        return False
 
+    # First accept an exact requested field in a university-linked programme,
+    # but still require enough dated study to support a bachelor's-level inference.
     for field in target_fields:
         match = re.search(rf"\b{re.escape(field)}\b", text, re.IGNORECASE)
         if not match:
             continue
-        if _education_completion_status(text, match.start(), match.end()) is True:
+        nearby = text[max(0, match.start() - 180):min(len(text), match.end() + 180)]
+        if not re.search(
+            r"\b(faculty|university|college|institute|school)\b",
+            nearby,
+            re.IGNORECASE,
+        ):
+            continue
+        if (
+            _education_completion_status(text, match.start(), match.end()) is True
+            and _education_programme_duration_months(text, match.start(), match.end()) >= 36
+        ):
             return True
-    return False
 
+    # Some engineering bachelor's programmes are named after their discipline
+    # (e.g. Microelectronics) rather than containing the literal word
+    # "Engineering". Match the programme title, not a faculty name alone.
+    if engineering_requested:
+        offset = 0
+        for line in text.splitlines():
+            line_match = _RELATED_ENGINEERING_PROGRAM_PATTERN.search(line)
+            is_institution_line = re.search(
+                r"\b(faculty|university|college|institute|school)\b",
+                line,
+                re.IGNORECASE,
+            )
+            if not line_match or is_institution_line:
+                offset += len(line) + 1
+                continue
+            anchor_start = offset + line_match.start()
+            anchor_end = offset + line_match.end()
+            nearby = text[max(0, anchor_start - 180):min(len(text), anchor_end + 180)]
+            has_institution_context = bool(re.search(
+                r"\b(faculty|university|college|institute|school)\b",
+                nearby,
+                re.IGNORECASE,
+            ))
+            if (
+                has_institution_context
+                and _education_completion_status(text, anchor_start, anchor_end) is True
+                and _education_programme_duration_months(text, anchor_start, anchor_end) >= 36
+            ):
+                return True
+            offset += len(line) + 1
+    return False
 
 def _evidence_support_level(requirement_text: str, evidence: dict) -> str:
     """Return direct, contextual, or none using source-grounded task evidence.
@@ -1141,6 +1224,24 @@ def _evidence_support_level(requirement_text: str, evidence: dict) -> str:
             ):
                 return "direct"
             return "contextual"
+
+    if re.search(r"\b(problem[- ]solving|analytical|debugging)\b", requirement):
+        problem_action = has((
+            r"\b(debug(?:ged|ging)?|troubleshoot(?:ed|ing)?|diagnos(?:ed|ing)|"
+            r"investigat(?:ed|ing)|analy[sz](?:ed|ing)|identified|resolved|fixed)\b",
+        ))
+        concrete_problem = has((
+            r"\b(bugs?|defects?|errors?|incidents?|root causes?|technical issues?|"
+            r"performance issues?|failures?)\b",
+        ))
+        if problem_action and concrete_problem:
+            return (
+                "direct" if evidence.get("evidence_type") == "action_statement"
+                else "contextual"
+            )
+        if problem_action or has((r"\b(problem[- ]solving|analytical|debugging)\b",)):
+            return "contextual"
+        return "none"
 
     # A degree is a factual qualification, not an action statement. It can be
     # established by an education entry even when CV extraction classifies the
@@ -2283,6 +2384,13 @@ def calculate_hybrid_match_score(job_description: str, cv_text: str) -> dict:
                 "Internships, projects, sales, customer service, and IT support roles are not treated as "
                 "regular professional software-development employment by this calculation."
             )
+        elif strength == "inferred_bachelor_from_completed_relevant_university_study":
+            note = (
+                "The CV lists a completed university programme in a relevant engineering discipline "
+                "with a dated study period of at least three academic years. The CV does not explicitly "
+                "name the award as a bachelor's degree, so the education level is inferred from the "
+                "programme and dates and should be verified against the formal diploma."
+            )
         elif status == "Full Match":
             note = "Direct, source-grounded evidence supports this criterion. Review the excerpt to confirm its scope."
         elif strength == "contextual_transferable_evidence":
@@ -2397,7 +2505,7 @@ def calculate_hybrid_match_score(job_description: str, cv_text: str) -> dict:
     }
 
 def evaluate_bias(cv_text: str) -> dict:
-    """Heuristic screening only; a low result is not proof of fairness."""
+    """Run a narrow lexical indicator scan, not a fairness or bias measurement."""
     text_lower = cv_text.lower()
     has_photo = bool(re.search(r"\b(photo|picture|fotografie|poza)\b", text_lower))
     has_marital = bool(re.search(r"\b(married|single|children|family|casatorit|necasatorit|copii)\b", text_lower))
@@ -2407,13 +2515,21 @@ def evaluate_bias(cv_text: str) -> dict:
     if has_marital:
         warnings.append("CV contains marital-status or family details.")
     return {
-        "bias_level": "Low" if not warnings else ("Medium" if len(warnings) == 1 else "High"),
+        # A clean lexical scan must not be presented as a low-bias outcome.
+        "bias_level": "Not assessed" if not warnings else "Review needed",
+        "indicator_status": (
+            "No configured text indicators detected" if not warnings
+            else "Potential text indicators detected"
+        ),
+        "fairness_assessed": False,
         "risk_score_factors": len(warnings),
         "warnings": warnings,
-        "recommendation": "Review and minimize unnecessary personal data." if warnings else
-            "No configured indicators detected. This heuristic check does not establish that the process is fair."
+        "recommendation": (
+            "No configured text indicators were detected. This is not a fairness or disparate-impact result."
+            if not warnings else
+            "Review the flagged personal information and minimize unnecessary data. This scan does not establish disparate impact."
+        )
     }
-
 
 def _extract_phone_number(text: str) -> str:
     """Extract Romanian mobile numbers even when digits are separated by spaces."""
