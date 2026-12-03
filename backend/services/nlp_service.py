@@ -550,7 +550,7 @@ def extract_job_criteria(job_description: str) -> Tuple[List[dict], List[dict]]:
             "criterion_type": "qualification",
             "priority": priority,
             "priority_source": priority_source,
-            "entities": _unique_entities(statement),
+            "entities": [],
             "source_text": statement,
         })
 
@@ -1854,7 +1854,6 @@ def _assess_requirement_components(
 ):
     """Assess compound/grouped requirements one component at a time."""
     group_key = requirement.get("group_key")
-    source_details = requirement.get("source_details") or []
     if group_key and not group_key.startswith("standalone:"):
         component_texts = []
     else:
