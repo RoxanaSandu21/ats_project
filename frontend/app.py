@@ -57,10 +57,10 @@ def show_evaluation_details(bias_report, weighted_score=None, ollama_score=None)
     )
 
     st.caption(
-        "Normalized compatibility = weighted Ollama-compatible points ÷ 80 × 100. "
-        "The underlying point scale is Full Match = 80, Partial Match = 50 "
-        "(or 60 for one-mode English evidence), Missing = 0; required criteria "
-        "weigh 3.0, preferred/unspecified 1.5, and nice-to-have 1.0. "
+        "Normalized compatibility = weighted points ÷ 80 × 100. Full Match = 80; "
+        "ordinary Partial Match = 50; one-mode English evidence = 60; compound criteria "
+        "receive proportional points based on supported components; Missing = 0. "
+        "Required criteria weigh 3.0, preferred/unspecified 1.5, and nice-to-have 1.0. "
         "A normalized 100% means every criterion received the maximum 80 points."
     )
     if source_count:
@@ -89,6 +89,23 @@ def show_evaluation_details(bias_report, weighted_score=None, ollama_score=None)
                     st.markdown("**Original job-post statements included in this criterion**")
                     for statement in source_statements:
                         st.write(f"• {statement}")
+
+                components = item.get("component_evidence", [])
+                if components:
+                    st.markdown("**Component-by-component assessment**")
+                    for component in components:
+                        component_status = component.get("status", "Missing")
+                        component_icon = (
+                            "🟢" if component_status == "Full Match"
+                            else "🟡" if component_status == "Partial Match"
+                            else "🔴"
+                        )
+                        st.write(
+                            f"{component_icon} **{component.get('component', 'Component')}** — "
+                            f"{component_status} ({component.get('score', 0)} points)"
+                        )
+                        if component.get("cv_evidence"):
+                            st.caption(component["cv_evidence"])
 
                 excerpt = item.get("cv_evidence", "")
                 if excerpt:
