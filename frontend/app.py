@@ -59,7 +59,8 @@ def show_evaluation_details(bias_report, weighted_score=None, ollama_score=None)
     st.caption(
         "Normalized compatibility = weighted points ÷ 80 × 100. Full Match = 80; "
         "ordinary Partial Match = 50; one-mode English evidence = 60; compound criteria "
-        "receive proportional points based on supported components; Missing = 0. "
+        "receive proportional points based on supported components; minimum-experience "
+        "criteria below the threshold receive proportionate duration points; Missing = 0. "
         "Required criteria weigh 3.0, preferred/unspecified 1.5, and nice-to-have 1.0. "
         "A normalized 100% means every criterion received the maximum 80 points."
     )
