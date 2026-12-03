@@ -2064,6 +2064,7 @@ def calculate_hybrid_match_score(job_description: str, cv_text: str) -> dict:
                 or is_duration_requirement
             )
         ]
+        component_assessment = None
         if not candidate_indices:
             status, strength, points = "Missing", "no_substantive_cv_passage", 0.0
             best_idx = None
