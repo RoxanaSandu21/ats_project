@@ -68,14 +68,33 @@ RESPONSIBILITY_CUES = (
 )
 
 ACTION_CUES = (
+    # Past-tense verbs commonly used in CVs.
     "developed", "built", "created", "designed", "implemented", "provided",
     "supported", "managed", "maintained", "troubleshot", "resolved",
     "assisted", "coordinated", "recorded", "monitored", "tested",
     "documented", "handled", "worked", "collaborated", "contributed",
     "delivered", "configured", "installed", "diagnosed", "helped",
     "improved", "deployed", "analysed", "analyzed", "executed", "performed",
-    "conducted"
+    "conducted", "participated", "investigated", "reviewed", "validated",
+    # Present-tense / base forms are common in current-role CV bullets.
+    "develop", "build", "create", "design", "implement", "provide",
+    "support", "manage", "maintain", "troubleshoot", "resolve",
+    "assist", "coordinate", "record", "monitor", "test",
+    "document", "handle", "work", "collaborate", "contribute",
+    "deliver", "configure", "install", "diagnose", "help",
+    "improve", "deploy", "analyse", "analyze", "execute", "perform",
+    "conduct", "participate", "investigate", "review", "validate",
+    "write", "produce", "integrate", "use"
 )
+_ACTION_CUE_PATTERN = re.compile(
+    r"\b(?:" + "|".join(re.escape(cue) for cue in ACTION_CUES) + r")\b",
+    re.IGNORECASE,
+)
+
+
+def _has_action_cue(text: str) -> bool:
+    """Recognize action verbs as whole words in both current and past tense."""
+    return bool(_ACTION_CUE_PATTERN.search(text))
 
 NICE_TO_HAVE_PATTERN = re.compile(
     r"nice to have|\bbonus\b|\boptional\b|would be a plus",
@@ -640,7 +659,7 @@ def extract_cv_evidence(cv_text: str) -> List[dict]:
             evidence_type = "heading_or_title"
         elif _is_skills_list(sentence):
             evidence_type = "skills_list"
-        elif any(cue in sentence.casefold() for cue in ACTION_CUES):
+        elif _has_action_cue(sentence):
             evidence_type = "action_statement"
         else:
             evidence_type = "context"
@@ -652,7 +671,7 @@ def extract_cv_evidence(cv_text: str) -> List[dict]:
         lowered = chunk.casefold()
         if _is_skills_list(chunk):
             evidence_type = "skills_list"
-        elif any(cue in lowered for cue in ACTION_CUES):
+        elif _has_action_cue(chunk):
             evidence_type = "action_statement"
         elif _CV_DATE_PATTERN.search(chunk) and len(chunk.splitlines()) > 1:
             evidence_type = "experience_context"
@@ -807,6 +826,22 @@ def _evidence_support_level(requirement_text: str, evidence: dict) -> str:
         # that its discipline matches the fields requested by the posting.
         return "contextual"
 
+    # REST/RESTful API work is directly evidenced by an action on the same
+    # named capability. This also covers cases where GLiNER does not emit an
+    # API entity for a short job requirement.
+    if re.search(r"\brest(?:ful)?\s+apis?\b", requirement):
+        api_mention = has((r"\brest(?:ful)?\s+apis?\b",))
+        api_action = has((
+            r"\b(build|built|building|develop|developed|developing|implement|implemented|"
+            r"implementing|create|created|creating|consume|consumed|consuming|maintain|maintained)\b",
+        ))
+        if api_mention and api_action:
+            return "direct"
+        if api_mention and evidence.get("evidence_type") in (
+            "skills_list", "experience_context", "context_window", "context"
+        ):
+            return "contextual"
+
     if re.search(r"\benglish\b|language proficiency", requirement):
         explicitly_named = bool(re.search(r"\benglish\b", quote))
         explicit_level = has((
@@ -949,6 +984,18 @@ def _evidence_support_level(requirement_text: str, evidence: dict) -> str:
                     r"\b(resolved|investigated)\b.{0,60}\b(technical )?(?:issues|incidents|tickets)\b",
                 ))
                 return "direct" if support_environment and troubleshooting_task else "contextual"
+            return "direct"
+
+    # Software-engineering production troubleshooting should not require an
+    # IT help-desk label. The task and the production environment are the
+    # relevant evidence for this qualification.
+    if "troubleshoot" in requirement and "production" in requirement:
+        production_environment = has((r"\b(production|staging)\b",))
+        troubleshooting_action = has((
+            r"\b(troubleshoot(?:s|ed|ing)?|investigat(?:e|es|ed|ing)|"
+            r"debug(?:s|ged|ging)?|diagnos(?:e|es|ed|ing)|root cause)\b",
+        ))
+        if production_environment and troubleshooting_action:
             return "direct"
 
     if "troubleshoot" in requirement or "support environment" in requirement:
@@ -1099,6 +1146,69 @@ def _explicit_technical_entity_matches(requirement: dict, evidence: dict) -> Tup
     return matched, [original for original, _ in required]
 
 
+_EVIDENCE_MATCH_STOP_WORDS = frozenset({
+    "a", "an", "the", "and", "or", "of", "to", "for", "with", "from",
+    "that", "this", "is", "are", "be", "been", "being", "was", "were",
+    "as", "at", "by", "on", "in", "into", "within", "while", "under",
+    "over", "through", "using", "use", "experience", "experienced",
+    "strong", "skill", "skills", "ability", "able", "understanding",
+    "knowledge", "familiar", "familiarity", "proficiency", "proficient",
+    "modern", "practical", "role", "candidate", "requirement", "requirements",
+    "closely", "effectively", "high", "quality", "solution", "solutions",
+    "environment", "environments", "working", "work",
+})
+
+
+def _normalize_evidence_match_token(token: str) -> str:
+    """Apply light morphology for comparing ordinary words, not skill aliases."""
+    token = token.casefold()
+    if token.endswith("ies") and len(token) > 4:
+        return token[:-3] + "y"
+    if token.endswith("ing") and len(token) > 5:
+        token = token[:-3]
+        if len(token) > 2 and token[-1] == token[-2]:
+            token = token[:-1]
+        return token
+    if token.endswith("ed") and len(token) > 4:
+        token = token[:-2]
+        if len(token) > 2 and token[-1] == token[-2]:
+            token = token[:-1]
+        return token
+    if token.endswith("ive") and len(token) > 6:
+        return token[:-3] + "at"
+    if token.endswith("s") and len(token) > 4:
+        return token[:-1]
+    if token.endswith("e") and len(token) > 5:
+        return token[:-1]
+    return token
+
+
+def _evidence_content_tokens(text: str) -> set:
+    tokens = re.findall(r"[a-z0-9]+", text.casefold())
+    return {
+        normalized
+        for token in tokens
+        if token not in _EVIDENCE_MATCH_STOP_WORDS
+        for normalized in [_normalize_evidence_match_token(token)]
+        if len(normalized) > 1
+    }
+
+
+def _requirement_evidence_coverage(requirement_text: str, evidence_text: str) -> float:
+    """Measure content-word coverage; semantic similarity alone never suffices."""
+    required = _evidence_content_tokens(requirement_text)
+    available = _evidence_content_tokens(evidence_text)
+    if not required:
+        return 0.0
+
+    # SaaS is a deployment model, not a synonym for an enterprise application.
+    # Do not infer it from generic references to enterprise platforms.
+    if "saas" in required and "saas" not in available:
+        return 0.0
+
+    return len(required & available) / len(required)
+
+
 def _assess_evidence(
     requirement: dict,
     evidence: dict,
@@ -1166,6 +1276,24 @@ def _assess_evidence(
 
     if required_technical:
         if not matched_technical:
+            requirement_text = requirement.get("requirement", "").casefold()
+            quote_text = (evidence.get("quote") or evidence.get("text") or "").casefold()
+            if "saas" not in requirement_text or re.search(r"\bsaas\b", quote_text):
+                semantic_technical_overlap = _semantic_entity_overlap(
+                    requirement, evidence, entity_embeddings, entity_indices
+                )
+                if (
+                    semantic_technical_overlap >= 0.72
+                    and similarity >= 0.48
+                    and evidence_type in (
+                        "action_statement", "experience_context", "context_window", "skills_list"
+                    )
+                ):
+                    return (
+                        "Partial Match",
+                        "semantically_related_technical_entities",
+                        50.0,
+                    )
             return "Missing", "no_exact_named_technical_entity_evidence", 0.0
         coverage = len(matched_technical) / len(required_technical)
         if evidence_type == "skills_list":
@@ -1175,6 +1303,20 @@ def _assess_evidence(
         if evidence_type == "action_statement" and coverage >= 1.0:
             return "Full Match", "explicit_named_technical_skills_in_action_evidence", 80.0
         return "Partial Match", "partial_named_technical_skill_overlap", 50.0
+
+    if not required_technical:
+        quote_text = evidence.get("quote") or evidence.get("text") or ""
+        lexical_coverage = _requirement_evidence_coverage(
+            requirement.get("requirement", ""), quote_text
+        )
+        if (
+            evidence_type == "action_statement"
+            and similarity >= 0.72
+            and lexical_coverage >= 0.80
+        ):
+            return "Full Match", "lexical_overlap_in_action_evidence", 80.0
+        if similarity >= 0.60 and lexical_coverage >= 0.40:
+            return "Partial Match", "lexical_overlap_in_source_context", 50.0
 
     # Generic entity alignment is used only for criteria without a specialized
     # evidence rule. Similarity retrieves passages; it does not establish a match.

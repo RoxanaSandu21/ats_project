@@ -9,6 +9,7 @@ if str(BACKEND_DIR) not in sys.path:
 from services.nlp_service import (
     _assess_evidence,
     _explicit_technical_entity_matches,
+    extract_cv_evidence,
 )
 
 
@@ -159,6 +160,174 @@ class JavaTechnicalEntityScoringTests(unittest.TestCase):
         self.assertEqual(reason, "explicit_named_technical_skills_in_action_evidence")
         self.assertEqual(points, 80.0)
 
+
+
+    def test_present_tense_cv_bullets_are_classified_as_action_evidence(self):
+        cv_text = "\n".join([
+            "• Design and maintain backend services using Java and Spring Boot.",
+            "• Collaborate with Product Management, QA, DevOps, and engineering teams.",
+            "• Participate in technical design discussions and code reviews.",
+            "• Write unit tests and produce maintainable, well-documented code.",
+        ])
+
+        with patch("services.nlp_service._unique_entities", return_value=[]):
+            evidence = extract_cv_evidence(cv_text)
+
+        expected = {
+            "Design and maintain backend services using Java and Spring Boot.",
+            "Collaborate with Product Management, QA, DevOps, and engineering teams.",
+            "Participate in technical design discussions and code reviews.",
+            "Write unit tests and produce maintainable, well-documented code.",
+        }
+        exact_bullets = {
+            item["text"]: item["evidence_type"]
+            for item in evidence
+            if item["text"] in expected
+        }
+        self.assertEqual(len(exact_bullets), 4)
+        self.assertTrue(all(kind == "action_statement" for kind in exact_bullets.values()))
+
+    def test_close_collaboration_action_evidence_can_be_full(self):
+        requirement = {
+            "requirement": (
+                "Collaborate closely with Product Management, QA, DevOps, and other "
+                "engineering teams to deliver high-quality solutions."
+            ),
+            "category": "job criterion",
+            "criterion_type": "responsibility",
+            "entities": [],
+        }
+        evidence = {
+            "quote": (
+                "Collaborate with Product Management, QA, DevOps, and other engineering "
+                "teams to deliver features and resolve technical issues."
+            ),
+            "text": (
+                "Collaborate with Product Management, QA, DevOps, and other engineering "
+                "teams to deliver features and resolve technical issues."
+            ),
+            "evidence_type": "action_statement",
+        }
+
+        status, reason, points = _assess_evidence(requirement, evidence, 0.928)
+
+        self.assertEqual(status, "Full Match")
+        self.assertEqual(reason, "lexical_overlap_in_action_evidence")
+        self.assertEqual(points, 80.0)
+
+    def test_code_quality_action_with_synonymous_verb_can_be_full(self):
+        requirement = {
+            "requirement": "Write maintainable, testable, and well-documented code.",
+            "category": "soft skill",
+            "criterion_type": "responsibility",
+            "entities": [],
+        }
+        evidence = {
+            "quote": (
+                "Produce maintainable, testable, secure, and well-documented code, "
+                "following established coding standards."
+            ),
+            "text": (
+                "Produce maintainable, testable, secure, and well-documented code, "
+                "following established coding standards."
+            ),
+            "evidence_type": "action_statement",
+        }
+
+        status, reason, points = _assess_evidence(requirement, evidence, 0.825)
+
+        self.assertEqual(status, "Full Match")
+        self.assertEqual(reason, "lexical_overlap_in_action_evidence")
+        self.assertEqual(points, 80.0)
+
+    def test_rest_api_action_is_direct_even_without_a_gliner_entity(self):
+        requirement = {
+            "requirement": "Experience building and consuming REST APIs.",
+            "category": "technical skill",
+            "criterion_type": "qualification",
+            "entities": [],
+        }
+        evidence = {
+            "quote": "Implemented REST APIs for certificate creation and revocation workflows.",
+            "text": "Implemented REST APIs for certificate creation and revocation workflows.",
+            "evidence_type": "action_statement",
+        }
+
+        status, reason, points = _assess_evidence(requirement, evidence, 0.738)
+
+        self.assertEqual(status, "Full Match")
+        self.assertEqual(reason, "direct_source_grounded_task_evidence")
+        self.assertEqual(points, 80.0)
+
+    def test_production_troubleshooting_does_not_require_helpdesk_context(self):
+        requirement = {
+            "requirement": "Experience troubleshooting production environments.",
+            "category": "technical skill",
+            "criterion_type": "qualification",
+            "entities": [],
+        }
+        evidence = {
+            "quote": (
+                "Troubleshoot and resolve functional issues in development, staging, "
+                "and production environments; investigate root causes of incidents."
+            ),
+            "text": (
+                "Troubleshoot and resolve functional issues in development, staging, "
+                "and production environments; investigate root causes of incidents."
+            ),
+            "evidence_type": "action_statement",
+        }
+
+        status, reason, points = _assess_evidence(requirement, evidence, 0.752)
+
+        self.assertEqual(status, "Full Match")
+        self.assertEqual(reason, "direct_source_grounded_task_evidence")
+        self.assertEqual(points, 80.0)
+
+    def test_explicit_ownership_summary_is_partial_context_not_missing(self):
+        requirement = {
+            "requirement": "Ownership mindset and accountability for delivering results.",
+            "category": "qualification",
+            "criterion_type": "qualification",
+            "entities": [],
+        }
+        evidence = {
+            "quote": (
+                "Ownership mindset, accountability, and focus on delivering reliable, "
+                "secure, and maintainable software."
+            ),
+            "text": (
+                "Ownership mindset, accountability, and focus on delivering reliable, "
+                "secure, and maintainable software."
+            ),
+            "evidence_type": "context_window",
+        }
+
+        status, reason, points = _assess_evidence(requirement, evidence, 0.905)
+
+        self.assertEqual(status, "Partial Match")
+        self.assertEqual(reason, "lexical_overlap_in_source_context")
+        self.assertEqual(points, 50.0)
+
+    def test_saas_is_not_inferred_from_an_enterprise_platform(self):
+        requirement = {
+            "requirement": "Experience working on enterprise SaaS platforms.",
+            "category": "technical skill",
+            "criterion_type": "qualification",
+            "entities": [{"text": "SaaS", "type": "software"}],
+        }
+        evidence = {
+            "quote": "Developed backend services for an enterprise platform.",
+            "text": "Developed backend services for an enterprise platform.",
+            "evidence_type": "action_statement",
+            "entities": [],
+        }
+
+        status, reason, points = _assess_evidence(requirement, evidence, 0.90)
+
+        self.assertEqual(status, "Missing")
+        self.assertEqual(reason, "no_exact_named_technical_entity_evidence")
+        self.assertEqual(points, 0.0)
 
 if __name__ == "__main__":
     unittest.main()
