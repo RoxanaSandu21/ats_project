@@ -964,9 +964,10 @@ def _evidence_support_level(requirement_text: str, evidence: dict) -> str:
             return "contextual"
 
         if _has_completed_relevant_university_study(quote, requirement):
-            # Completed relevant university study is useful evidence, but it
-            # does not prove that a bachelor's credential was awarded.
-            return "contextual"
+            # A clearly identified, completed relevant university faculty
+            # programme is accepted as inferred bachelor's-level evidence.
+            # Keep this distinct from an explicitly named degree.
+            return "inferred"
         return "none"
 
     if re.search(r"\benglish\b|language proficiency", requirement):
@@ -1363,6 +1364,14 @@ def _assess_evidence(
         # A completed degree is a factual credential; it does not need to be
         # expressed as an action statement to qualify as direct evidence.
         return "Full Match", "direct_source_grounded_task_evidence", 80.0
+
+    if (
+        support_level == "inferred"
+        and re.search(r"\\b(?:bachelor'?s|baccalaureate)\\s+degree\\b", requirement_text, re.IGNORECASE)
+    ):
+        # The CV identifies a relevant university faculty/programme and a
+        # completed date range, but does not state the award title explicitly.
+        return "Full Match", "inferred_bachelor_from_completed_relevant_university_study", 80.0
 
     if support_level == "contextual":
         # Customer-facing roles, software debugging, and English CV text are
