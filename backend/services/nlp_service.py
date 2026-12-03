@@ -1156,7 +1156,7 @@ def _has_completed_relevant_university_study(text: str, requirement_text: str) -
             continue
         if (
             _education_completion_status(text, match.start(), match.end()) is True
-            and _education_programme_duration_months(text, match.start(), match.end()) >= 36
+            and _education_programme_duration_months(text, match.start(), match.end()) >= 34
         ):
             return True
 
@@ -1186,7 +1186,7 @@ def _has_completed_relevant_university_study(text: str, requirement_text: str) -
             if (
                 has_institution_context
                 and _education_completion_status(text, anchor_start, anchor_end) is True
-                and _education_programme_duration_months(text, anchor_start, anchor_end) >= 36
+                and _education_programme_duration_months(text, anchor_start, anchor_end) >= 34
             ):
                 return True
             offset += len(line) + 1
