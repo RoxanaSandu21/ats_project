@@ -14,6 +14,10 @@ from services.nlp_service import (
     _extract_professional_software_experience,
     _assess_requirement_components,
     _split_requirement_components,
+    _evidence_support_level,
+    _group_job_requirements,
+    _priority,
+    evaluate_bias,
     extract_job_criteria,
 )
 
@@ -360,6 +364,133 @@ class ProfessionalExperienceDurationTests(unittest.TestCase):
         )
         self.assertEqual(summary["months"], 0)
         self.assertEqual(summary["role_periods"], [])
+
+
+class EducationInferenceTests(unittest.TestCase):
+    REQUIREMENT = (
+        "Bachelor's degree in Computer Science, Engineering, Mathematics, "
+        "or a related field, or equivalent practical experience is strongly recommended."
+    )
+
+    def test_completed_etti_microelectronics_programme_counts_as_inferred_engineering_bachelor(self):
+        quote = (
+            "Masters in Modern Signal Processing Techniques (TMPS)\n"
+            "Faculty of Electronics, Telecommunications and Information Technology (ETTI)\n"
+            "Oct 2025 - present\n"
+            "Microelectronics, Optoelectronics, and Nanotechnologies (MON)\n"
+            "Faculty of Electronics, Telecommunications and Information Technology (ETTI)\n"
+            "Oct 2021 - July 2025"
+        )
+        evidence = {
+            "label": "Education",
+            "quote": quote,
+            "text": quote,
+            "evidence_type": "context",
+        }
+
+        self.assertEqual(_evidence_support_level(self.REQUIREMENT, evidence), "inferred")
+        status, reason, points = _assess_evidence(
+            {"requirement": self.REQUIREMENT, "priority": "preferred"},
+            evidence,
+            0.0,
+        )
+        self.assertEqual(status, "Full Match")
+        self.assertEqual(
+            reason,
+            "inferred_bachelor_from_completed_relevant_university_study",
+        )
+        self.assertEqual(points, 80.0)
+
+    def test_ongoing_masters_programme_is_not_inferred_as_completed_bachelors(self):
+        quote = (
+            "Masters in Modern Signal Processing Techniques (TMPS)\n"
+            "Faculty of Electronics, Telecommunications and Information Technology (ETTI)\n"
+            "Oct 2025 - present"
+        )
+        evidence = {"quote": quote, "text": quote, "evidence_type": "context"}
+        self.assertEqual(_evidence_support_level(self.REQUIREMENT, evidence), "none")
+
+    def test_short_engineering_course_is_not_inferred_as_a_bachelors_degree(self):
+        quote = (
+            "Microelectronics and Optoelectronics\n"
+            "Faculty of Electronics, Telecommunications and Information Technology\n"
+            "Oct 2024 - July 2025"
+        )
+        evidence = {"quote": quote, "text": quote, "evidence_type": "context"}
+        self.assertEqual(_evidence_support_level(self.REQUIREMENT, evidence), "none")
+
+
+class RequirementDeduplicationTests(unittest.TestCase):
+    @staticmethod
+    def make_requirement(text):
+        priority, priority_source = _priority(text, "qualification")
+        return {
+            "requirement": text,
+            "source_text": text,
+            "category": "soft skill",
+            "criterion_type": "qualification",
+            "priority": priority,
+            "priority_source": priority_source,
+            "entities": [],
+        }
+
+    def test_duplicate_problem_solving_criteria_are_grouped_once(self):
+        grouped = _group_job_requirements([
+            self.make_requirement("Strong problem-solving and debugging skills."),
+            self.make_requirement("Strong analytical and problem-solving skills."),
+        ])
+        self.assertEqual(len(grouped), 1)
+        self.assertEqual(grouped[0]["group_key"], "problem_solving_and_debugging")
+        self.assertEqual(len(grouped[0]["source_statements"]), 2)
+
+    def test_detailed_and_generic_cross_functional_collaboration_are_grouped_once(self):
+        grouped = _group_job_requirements([
+            self.make_requirement(
+                "Collaborate closely with Product Management, QA, DevOps, and other engineering teams."
+            ),
+            self.make_requirement(
+                "Ability to work effectively in a collaborative, cross-functional environment."
+            ),
+        ])
+        self.assertEqual(len(grouped), 1)
+        self.assertEqual(grouped[0]["group_key"], "cross_functional_collaboration")
+        self.assertEqual(len(grouped[0]["source_statements"]), 2)
+
+    def test_debugging_action_with_concrete_issue_is_direct_problem_solving_evidence(self):
+        evidence = {
+            "quote": "Debugged Java application defects and resolved production errors.",
+            "text": "Debugged Java application defects and resolved production errors.",
+            "evidence_type": "action_statement",
+        }
+        self.assertEqual(
+            _evidence_support_level("Analytical problem-solving and debugging", evidence),
+            "direct",
+        )
+
+    def test_problem_solving_claim_without_example_is_only_contextual(self):
+        evidence = {
+            "quote": "Strong analytical and problem-solving skills.",
+            "text": "Strong analytical and problem-solving skills.",
+            "evidence_type": "skills_list",
+        }
+        self.assertEqual(
+            _evidence_support_level("Analytical problem-solving and debugging", evidence),
+            "contextual",
+        )
+
+
+class BiasIndicatorSemanticsTests(unittest.TestCase):
+    def test_clean_lexical_scan_is_not_reported_as_low_bias(self):
+        result = evaluate_bias("Resume\nSoftware Engineer\nJava and Python")
+        self.assertEqual(result["bias_level"], "Not assessed")
+        self.assertFalse(result["fairness_assessed"])
+        self.assertEqual(result["indicator_status"], "No configured text indicators detected")
+
+    def test_flagged_personal_data_requests_review_without_claiming_bias_measurement(self):
+        result = evaluate_bias("Resume\nMarried\nSoftware Engineer")
+        self.assertEqual(result["bias_level"], "Review needed")
+        self.assertFalse(result["fairness_assessed"])
+        self.assertEqual(result["risk_score_factors"], 1)
 
 
 if __name__ == "__main__":
