@@ -942,12 +942,14 @@ def _extract_professional_software_experience(cv_text: str, today: date = None) 
     # Merge overlapping employment periods so concurrent roles are not double-counted.
     merged = []
     for start_index, end_index in sorted(intervals):
-        if not merged or start_index > merged[-1][1]:
+        # Employment date ranges are normally inclusive at month precision.
+        # Adjacent ranges (e.g. Feb–Apr and May–Jul) are continuous employment.
+        if not merged or start_index > merged[-1][1] + 1:
             merged.append([start_index, end_index])
         else:
             merged[-1][1] = max(merged[-1][1], end_index)
 
-    total_months = sum(end_index - start_index for start_index, end_index in merged)
+    total_months = sum(end_index - start_index + 1 for start_index, end_index in merged)
     return {"months": total_months, "role_periods": role_periods}
 
 
