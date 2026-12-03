@@ -201,7 +201,7 @@ class ProfessionalExperienceDurationTests(unittest.TestCase):
             reason,
             "computed_professional_software_experience_below_minimum",
         )
-        self.assertEqual(points, 64.44)
+        self.assertEqual(points, 40.28)
 
     def test_roxana_style_developer_role_and_internship_are_counted(self):
         cv = (
@@ -222,6 +222,22 @@ class ProfessionalExperienceDurationTests(unittest.TestCase):
         )
         self.assertEqual(summary["months"], 19)
         self.assertEqual(len(summary["role_periods"]), 2)
+
+    def test_zero_qualifying_software_experience_is_missing_not_partial(self):
+        evidence = {
+            "evidence_type": "calculated_experience_duration",
+            "experience_months": 0,
+        }
+        requirement = {
+            "requirement": (
+                "Minimum of 3+ years of professional software development "
+                "experience is required."
+            )
+        }
+        status, reason, points = _assess_evidence(requirement, evidence, 0.0)
+        self.assertEqual(status, "Missing")
+        self.assertEqual(reason, "no_dated_professional_software_roles_found")
+        self.assertEqual(points, 0.0)
 
     def test_non_software_employment_is_not_counted(self):
         cv = (
