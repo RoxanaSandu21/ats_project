@@ -849,10 +849,11 @@ def _education_completion_status(text: str, anchor_start: int, anchor_end: int):
 
 
 def _has_completed_relevant_university_study(text: str, requirement_text: str) -> bool:
-    """Find relevant completed university study when degree level is unstated.
+    """Find a clearly identified, completed relevant university programme.
 
-    This is contextual evidence only: a faculty/programme name and end date do
-    not establish that the specific bachelor's credential was awarded.
+    When the CV omits the award title, a relevant faculty/programme and its
+    completed date range support an inferred bachelor's-level qualification.
+    The assessment reason must disclose that the degree title was inferred.
     """
     field_clause = re.search(
         r"\bdegree\b\s+in\s+(.+?)(?:\s*,?\s+or equivalent\b|$)",
