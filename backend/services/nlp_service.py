@@ -1230,6 +1230,8 @@ def _assess_evidence(
                 not api_required or len(api_matched) == len(api_required)
             )
             if all_named_technologies_present and evidence_type == "action_statement":
+                if api_required:
+                    return "Full Match", "explicit_named_technical_skills_in_action_evidence", 80.0
                 return "Full Match", "direct_source_grounded_task_evidence", 80.0
             if api_present and evidence_type in (
                 "skills_list", "experience_context", "context_window", "context"
