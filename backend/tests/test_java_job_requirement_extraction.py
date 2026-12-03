@@ -364,12 +364,12 @@ class JavaJobRequirementExtractionTests(unittest.TestCase):
             "label": "CV context excerpt",
             "quote": (
                 "Master's in Software Development and Business Information Systems, FEAA, "
-                "October 2025 – Present\\n"
+                "October 2025 – Present\n"
                 "Faculty of Computer Science Iasi, UAIC, October 2021 – July 2025"
             ),
             "text": (
                 "Master's in Software Development and Business Information Systems, FEAA, "
-                "October 2025 – Present\\n"
+                "October 2025 – Present\n"
                 "Faculty of Computer Science Iasi, UAIC, October 2021 – July 2025"
             ),
             "evidence_type": "experience_context",
