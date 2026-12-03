@@ -220,8 +220,10 @@ class ProfessionalExperienceDurationTests(unittest.TestCase):
         summary = _extract_professional_software_experience(
             cv, today=date(2026, 12, 3)
         )
-        self.assertEqual(summary["months"], 19)
-        self.assertEqual(len(summary["role_periods"]), 2)
+        # The 3-month internship is retained in the CV evidence, but is not
+        # counted as regular professional experience for a 3-year minimum.
+        self.assertEqual(summary["months"], 16)
+        self.assertEqual(len(summary["role_periods"]), 1)
 
     def test_zero_qualifying_software_experience_is_missing_not_partial(self):
         evidence = {
