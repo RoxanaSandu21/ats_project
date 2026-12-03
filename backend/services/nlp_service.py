@@ -347,8 +347,7 @@ def _requirement_group_key(requirement: dict) -> str:
     if re.search(r"\b(mailbox|ola|slas?|service level agreement)\b", text):
         return "service_level_monitoring"
 
-    # Explicit incident/request logging stays with service-desk incident work,    # even when the logged request happens to concern a video conference.    if (        re.search(r"\b(record|recording|log|logging|tracking|track)\b", text)        and re.search(r"\b(incidents?|service requests?|tickets?|requests?)\b", text)    ):
-        return "incident_and_troubleshooting"
+    # Explicit incident/request logging stays with service-desk incident work,    # even when the logged request happens to concern a video conference.    if (        re.search(r"\b(record|recording|log|logging|tracking|track)\b", text)        and re.search(r"\b(incidents?|service requests?|tickets?|requests?)\b", text)    ):        return "incident_and_troubleshooting"
 
     if re.search(r"\b(audio[- ]visual|\bav support\b|video conference|video conferencing)\b", text) or (
         "video" in text and "audio" in text
@@ -697,8 +696,7 @@ def extract_cv_evidence(cv_text: str) -> List[dict]:
         if existing is not None:            if evidence_type == "language_context":
                 existing["is_english_writing_sample"] = True                existing["language_context_label"] = "English-language resume excerpt"
             continue
-        entities = _unique_entities(text)
-        item = {
+        entities = _unique_entities(text)        item = {
             "text": text,
             "quote": text,
             "label": (
@@ -1047,8 +1045,7 @@ def _evidence_support_level(requirement_text: str, evidence: dict) -> str:
             r"administer(?:s|ed|ing)?|measur(?:e|es|ed|ing))\b"
         )        service_level_object = (
             r"\b(shared )?mailboxes?\b|\b(?:ola|sla)s?\b|"
-            r"\bservice level agreements?\b|\bservice levels?\b"
-        )
+            r"\bservice level agreements?\b|\bservice levels?\b"        )
         # Group each alternative explicitly. Without these non-capturing
         # groups, the regex alternation can match an object mention alone.
         service_level_activity = bool(
@@ -1126,7 +1123,7 @@ def _evidence_support_level(requirement_text: str, evidence: dict) -> str:
             return "contextual"
         return "none"
 
-    if re.search(r"\b(collaborat|teamwork|cross[- ]functional)\b", requirement):
+    if re.search(r"\b(collaborat\w*|teamwork|cross[- ]functional)\b", requirement):
         collaboration_action = has((
             r"\b(collaborat(?:e|es|ed|ing)|teamwork|worked in a team|team-based|"
             r"shared tasks|regular feedback|jointly worked)\b",
@@ -1397,8 +1394,7 @@ def _assess_evidence(
             + list(requirement.get("source_statements", []))            + [
                 f"{item.get('requirement', '')} {item.get('source_text', '')}"
                 for item in requirement.get("source_details", [])
-            ]
-        ).casefold()
+            ]        ).casefold()
 
         if "english" in original_requirement_text or "language proficiency" in requirement_text:
             speaks = bool(re.search(r"\b(spoken|speaking)\b", quote))
@@ -1747,8 +1743,7 @@ def calculate_hybrid_match_score(job_description: str, cv_text: str) -> dict:
             alternatives.append({
                 "text": evidence[index]["text"],
                 "evidence_type": evidence[index].get("evidence_type", "context"),
-                "similarity": round(float(best_similarity_per_evidence[index].item()), 3),
-            })
+                "similarity": round(float(best_similarity_per_evidence[index].item()), 3),            })
 
         if status == "Full Match":
             note = "Direct, source-grounded evidence supports this criterion. Review the excerpt to confirm its scope."
