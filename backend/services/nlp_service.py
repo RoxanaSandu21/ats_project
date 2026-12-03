@@ -1368,7 +1368,7 @@ def _assess_evidence(
 
     if (
         support_level == "inferred"
-        and re.search(r"\\b(?:bachelor'?s|baccalaureate)\\s+degree\\b", requirement_text, re.IGNORECASE)
+        and re.search(r"\b(?:bachelor'?s|baccalaureate)\s+degree\b", requirement_text, re.IGNORECASE)
     ):
         # The CV identifies a relevant university faculty/programme and a
         # completed date range, but does not state the award title explicitly.
