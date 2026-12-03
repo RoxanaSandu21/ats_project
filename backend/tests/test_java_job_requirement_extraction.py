@@ -247,8 +247,7 @@ class JavaJobRequirementExtractionTests(unittest.TestCase):
             requirements, excluded = extract_job_criteria(job_text)
 
         language_groups = [item for item in requirements if item["group_key"] == "language"]
-        self.assertEqual(len(language_groups), 1)        self.assertEqual(
-            language_groups[0]["source_statements"],
+        self.assertEqual(len(language_groups), 1)        self.assertEqual(            language_groups[0]["source_statements"],
             ["Strong written and verbal English communication skills."],
         )
         self.assertGreaterEqual(len(excluded), 5)
@@ -334,12 +333,12 @@ class JavaJobRequirementExtractionTests(unittest.TestCase):
             "label": "CV context excerpt",
             "quote": (
                 "Master's in Software Development and Business Information Systems, FEAA, "
-                "October 2025 – Present\\n"
+                "October 2025 – Present\n"
                 "Faculty of Computer Science Iasi, UAIC, October 2021 – July 2025"
             ),
             "text": (
                 "Master's in Software Development and Business Information Systems, FEAA, "
-                "October 2025 – Present\\n"
+                "October 2025 – Present\n"
                 "Faculty of Computer Science Iasi, UAIC, October 2021 – July 2025"
             ),
             "evidence_type": "experience_context",
