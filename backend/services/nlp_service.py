@@ -691,6 +691,12 @@ def extract_cv_evidence(cv_text: str) -> List[dict]:
             raw_items.append((writing_sample, "language_context"))
 
     evidence = []
+    by_normalized_text = {}
+    for text, evidence_type in raw_items:
+        normalized = re.sub(r"\s+", " ", text.casefold()).strip()
+        if not normalized:
+            continue
+
         # The chosen English writing sample often duplicates a sentence/context
         # window already added above. Merge its language marker instead of
         # dropping it during deduplication.
@@ -700,14 +706,9 @@ def extract_cv_evidence(cv_text: str) -> List[dict]:
                 existing["is_english_writing_sample"] = True
                 existing["language_context_label"] = "English-language resume excerpt"
             continue
+
         entities = _unique_entities(text)
         item = {
-        # The chosen English writing sample often duplicates a sentence/context        # window already added above. Merge its language marker instead of
-        # dropping it during deduplication.        existing = by_normalized_text.get(normalized)
-        if existing is not None:            if evidence_type == "language_context":
-                existing["is_english_writing_sample"] = True                existing["language_context_label"] = "English-language resume excerpt"
-            continue
-        entities = _unique_entities(text)        item = {
             "text": text,
             "quote": text,
             "label": (
@@ -817,32 +818,14 @@ def _education_completion_status(text: str, anchor_start: int, anchor_end: int):
         if match.end() >= context_start and match.start() <= context_end
     ]
     if ranges:
-        # Education entries are commonly formatted as institution/programme
-        # followed by its date range. Prefer a range following the matched
-        # field; a preceding range may belong to a different degree (for
-        # example, a current master's listed immediately before a completed
-        # bachelor's entry).
-        following = [
-            match for match in ranges
-            if anchor_end <= match.start() <= anchor_end + 180
-        ]
-        preceding = [
-            match for match in ranges
-            if anchor_start - 180 <= match.end() <= anchor_start
-        ]
-        if following:
-            associated = min(following, key=lambda match: match.start() - anchor_end)
-        elif preceding:
-            associated = max(preceding, key=lambda match: match.end())
-        else:
-            associated = min(
-                ranges,
-                key=lambda match: min(
-                    abs(anchor_start - match.end()),
-                    abs(match.start() - anchor_end),
-                ),
-            )
-        if associated.group("end").casefold() in {"present", "current", "ongoing"}:
+        nearest = min(
+            ranges,
+            key=lambda match: min(
+                abs(anchor_start - match.end()),
+                abs(match.start() - anchor_end),
+            ),
+        )
+        if nearest.group("end").casefold() in {"present", "current", "ongoing"}:
             return False
         return True
 
@@ -1043,6 +1026,17 @@ def _evidence_support_level(requirement_text: str, evidence: dict) -> str:
             "skills_list", "experience_context", "context_window"
         ):
             return "contextual"
+        return "none"
+
+    if "mailbox" in requirement or "ola" in requirement or "sla" in requirement:
+        service_level_mention = has((
+            r"\b(shared )?mailboxes?\b|\b(?:ola|sla)s?\b|"
+            r"\bservice level agreements?\b|\bservice levels?\b",
+        ))
+        service_level_action = (
+            r"\b(manag(?:e|es|ed|ing)|monitor(?:s|ed|ing)?|track(?:s|ed|ing)?|"
+            r"follow(?:s|ed|ing)?|maintain(?:s|ed|ing)?|review(?:s|ed|ing)?|"
+            r"administer(?:s|ed|ing)?|measur(?:e|es|ed|ing))\b"
         )
         service_level_object = (
             r"\b(shared )?mailboxes?\b|\b(?:ola|sla)s?\b|"
@@ -1064,18 +1058,6 @@ def _evidence_support_level(requirement_text: str, evidence: dict) -> str:
             "skills_list", "experience_context", "context_window"
         ):
             return "contextual"
-        return "none"
-        # groups, the regex alternation can match an object mention alone.
-        service_level_activity = bool(
-            re.search(
-                rf"(?:{service_level_action})[^.!?;]{{0,60}}(?:{service_level_object})|"
-                rf"(?:{service_level_object})[^.!?;]{{0,60}}(?:{service_level_action})",                text,
-                re.IGNORECASE,
-            )        )
-        if service_level_mention and service_level_activity:
-            return "direct"        if service_level_mention and evidence.get("evidence_type") in (
-            "skills_list", "experience_context", "context_window"
-        ):            return "contextual"
         return "none"
 
     incident_logging_present = has((
@@ -1140,26 +1122,6 @@ def _evidence_support_level(requirement_text: str, evidence: dict) -> str:
         )):
             return "contextual"
         return "none"
-
-    if re.search(r"\b(collaborat\w*|teamwork|cross[- ]functional)\b", requirement):
-        collaboration_action = has((
-            r"\b(collaborat(?:e|es|ed|ing)|teamwork|worked in a team|team-based|"
-            r"shared tasks|regular feedback|jointly worked)\b",
-        ))
-        if collaboration_action:
-            named_audiences = [
-                audience for audience in (
-                    "product management", "qa", "devops", "engineering teams"
-                )
-                if re.search(rf"\b{re.escape(audience)}\b", requirement)
-            ]
-            all_audiences_present = all(
-                re.search(rf"\b{re.escape(audience)}\b", text)
-                for audience in named_audiences
-            )
-            if named_audiences and all_audiences_present:
-                return "direct"
-            return "contextual"
 
     if (
         "speak" in requirement
@@ -1409,10 +1371,12 @@ def _assess_evidence(
         # inspect those source statements when applying criterion-specific rules.
         original_requirement_text = " ".join(
             [requirement_text]
-            + list(requirement.get("source_statements", []))            + [
+            + list(requirement.get("source_statements", []))
+            + [
                 f"{item.get('requirement', '')} {item.get('source_text', '')}"
                 for item in requirement.get("source_details", [])
-            ]        ).casefold()
+            ]
+        ).casefold()
 
         if "english" in original_requirement_text or "language proficiency" in requirement_text:
             speaks = bool(re.search(r"\b(spoken|speaking)\b", quote))
@@ -1433,15 +1397,19 @@ def _assess_evidence(
     if requirement.get("criterion_type") == "responsibility" and evidence_type == "skills_list":
         return "Missing", "skills_list_does_not_demonstrate_responsibility", 0.0
 
-    # Exact named-technology matching is for individual requirements only.    # Grouped capabilities (notably ID 11's troubleshooting/incident criterion)
+    # Exact named-technology matching is for individual requirements only.
+    # Grouped capabilities (notably ID 11's troubleshooting/incident criterion)
     # combine different duties and tool references; treating every extracted
     # entity in that group as a required technology creates false evidence.
-    group_key = requirement.get("group_key")    is_standalone_requirement = not group_key or group_key.startswith("standalone:")
+    group_key = requirement.get("group_key")
+    is_standalone_requirement = not group_key or group_key.startswith("standalone:")
     if is_standalone_requirement:
         matched_technical, required_technical = _explicit_technical_entity_matches(
-            requirement, evidence        )
+            requirement, evidence
+        )
     else:
         matched_technical, required_technical = [], []
+
     if required_technical:
         if not matched_technical:
             requirement_text = requirement.get("requirement", "").casefold()
@@ -1515,72 +1483,6 @@ def _calculate_weighted_match_score(requirement_details: List[dict]) -> float:
         weighted_total += float(item.get("score", 0) or 0) * weight
         total_weight += weight
     return round(weighted_total / total_weight, 2) if total_weight else 0.0
-
-
-def _aggregate_relevant_evidence(
-    evidence: List[dict],
-    similarities: List[float],
-    min_similarity: float = 0.30,
-    max_passages: int = 4,
-):
-    """Combine separate relevant CV excerpts as partial-only supporting context.
-
-    Retrieval commonly finds tools, actions, and outcomes in different CV
-    bullets. Combining a few relevant passages can expose that evidence, but
-    the resulting bundle is never allowed to establish a Full Match: separate
-    excerpts may come from different roles or projects and lack a shared
-    context.
-    """
-    ranked = sorted(
-        (
-            (index, float(score))
-            for index, score in enumerate(similarities)
-            if score >= min_similarity
-            and evidence[index].get("evidence_type") != "heading_or_title"
-        ),
-        key=lambda item: item[1],
-        reverse=True,
-    )
-    selected = []
-    seen = set()
-    for index, score in ranked:
-        item = evidence[index]
-        quote = item.get("quote") or item.get("text") or ""
-        normalized = re.sub(r"\s+", " ", quote.casefold()).strip()
-        if not normalized or normalized in seen:
-            continue
-        seen.add(normalized)
-        selected.append((item, score))
-        if len(selected) >= max_passages:
-            break
-
-    if len(selected) < 2:
-        return None, 0.0
-
-    combined_text = "\n[Separate CV excerpt]\n".join(
-        item.get("quote") or item.get("text") or ""
-        for item, _ in selected
-    )
-    combined_entities = []
-    seen_entities = set()
-    for item, _ in selected:
-        for entity in item.get("entities", []):
-            key = (
-                (entity.get("text") or "").casefold(),
-                (entity.get("type") or "").casefold(),
-            )
-            if key not in seen_entities and key[0]:
-                seen_entities.add(key)
-                combined_entities.append(entity)
-
-    return ({
-        "label": "Combined relevant CV excerpts",
-        "quote": combined_text,
-        "text": combined_text,
-        "evidence_type": "context_window",
-        "entities": combined_entities,
-        "combined_passages": len(selected),
-    }, max(score for _, score in selected))
 
 def calculate_hybrid_match_score(job_description: str, cv_text: str) -> dict:
     """Group related job duties, retrieve CV evidence, and score with Ollama-compatible weights."""
@@ -1711,30 +1613,6 @@ def calculate_hybrid_match_score(job_description: str, cv_text: str) -> dict:
             best_evidence = evidence[best_idx]
             status, strength, points = assessed[best_idx]
 
-            # A capability may be documented across separate bullets (for
-            # example, a tool in the skills section and its use in a role).
-            # Consider a small bundle of semantically relevant excerpts, but
-            # cap its contribution at Partial Match so unrelated roles/projects
-            # can never combine into proof of a complete requirement.
-            combined_evidence, combined_similarity = _aggregate_relevant_evidence(
-                evidence,
-                [float(value.item()) for value in best_similarity_per_evidence],
-            )
-            if combined_evidence is not None and status != "Full Match":
-                combined_status, combined_reason, combined_points = _assess_evidence(
-                    grouped_assessment_requirement,
-                    combined_evidence,
-                    combined_similarity,
-                    entity_embeddings,
-                    entity_indices,
-                )
-                if combined_status != "Missing":
-                    status = "Partial Match"
-                    strength = "combined_passages_partial_only"
-                    points = 50.0
-                    best_evidence = combined_evidence
-                    best_similarity = combined_similarity
-
             closest_idx = max(
                 candidate_indices,
                 key=lambda index: float(best_similarity_per_evidence[index].item()),
@@ -1757,11 +1635,13 @@ def calculate_hybrid_match_score(job_description: str, cv_text: str) -> dict:
         if status in ("Full Match", "Partial Match"):
             evidence_covered += 1
 
-        alternatives = []        for index in ranked[1:4]:
+        alternatives = []
+        for index in ranked[1:4]:
             alternatives.append({
                 "text": evidence[index]["text"],
                 "evidence_type": evidence[index].get("evidence_type", "context"),
-                "similarity": round(float(best_similarity_per_evidence[index].item()), 3),            })
+                "similarity": round(float(best_similarity_per_evidence[index].item()), 3),
+            })
 
         if status == "Full Match":
             note = "Direct, source-grounded evidence supports this criterion. Review the excerpt to confirm its scope."
@@ -1772,11 +1652,6 @@ def calculate_hybrid_match_score(job_description: str, cv_text: str) -> dict:
             )
         elif strength == "explicit_english_level_but_modes_not_both_proven":
             note = "The CV states an English level, but does not separately establish both spoken and written proficiency."
-        elif strength == "combined_passages_partial_only":
-            note = (
-                "Relevant evidence appears across separate CV excerpts. These passages are combined "
-                "for review but capped at Partial Match because they may refer to different roles or projects."
-            )
         elif status == "Partial Match":
             note = "The CV supports part of this criterion, but does not establish the full requested depth or responsibility."
         else:
@@ -1785,11 +1660,14 @@ def calculate_hybrid_match_score(job_description: str, cv_text: str) -> dict:
         closest_payload = None
         if closest_evidence is not None:
             closest_idx = max(
-                candidate_indices,                key=lambda index: float(best_similarity_per_evidence[index].item()),            )
+                candidate_indices,
+                key=lambda index: float(best_similarity_per_evidence[index].item()),
+            )
             closest_payload = {
                 "text": closest_evidence["text"],
                 "evidence_type": closest_evidence.get("evidence_type", "context"),
-                "similarity": round(float(best_similarity_per_evidence[closest_idx].item()), 3),            }
+                "similarity": round(float(best_similarity_per_evidence[closest_idx].item()), 3),
+            }
 
         requirement_details.append({
             "requirement": req["requirement"],
@@ -1870,6 +1748,7 @@ def evaluate_bias(cv_text: str) -> dict:
         "recommendation": "Review and minimize unnecessary personal data." if warnings else
             "No configured indicators detected. This heuristic check does not establish that the process is fair."
     }
+
 
 def _extract_phone_number(text: str) -> str:
     """Extract Romanian mobile numbers even when digits are separated by spaces."""
