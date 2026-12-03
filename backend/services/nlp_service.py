@@ -920,7 +920,20 @@ def _extract_professional_software_experience(cv_text: str, today: date = None) 
         line_index = section_text.count("\n", 0, match.start())
         context_lines = section_lines[max(0, line_index - 3):line_index + 1]
         role_context = " ".join(line.strip() for line in context_lines if line.strip())
-        role_match = _SOFTWARE_ROLE_PATTERN.search(role_context)
+
+        # Bind each date range to the nearest preceding role title. Stop at
+        # the previous date range so a nearby earlier Software Developer title
+        # cannot cause a subsequent Service Desk/Sales role to be counted.
+        role_match = _SOFTWARE_ROLE_PATTERN.search(section_lines[line_index])
+        if not role_match:
+            lower_bound = max(0, line_index - 3)
+            for previous_index in range(line_index - 1, lower_bound - 1, -1):
+                previous_line = section_lines[previous_index]
+                if _EDUCATION_DATE_RANGE_PATTERN.search(previous_line):
+                    break
+                role_match = _SOFTWARE_ROLE_PATTERN.search(previous_line)
+                if role_match:
+                    break
         if not role_match:
             continue
 
