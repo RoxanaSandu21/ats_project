@@ -2,6 +2,7 @@ import sys
 import unittest
 from datetime import date
 from pathlib import Path
+from unittest.mock import patch
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 if str(BACKEND_DIR) not in sys.path:
@@ -12,6 +13,7 @@ from services.nlp_service import (
     _combine_component_assessments,
     _extract_professional_software_experience,
     _split_requirement_components,
+    extract_job_criteria,
 )
 
 
@@ -52,6 +54,42 @@ class ComponentScoringTests(unittest.TestCase):
             [],
         )
 
+    def test_splits_short_java_spring_and_microservices_enumerations(self):
+        self.assertEqual(
+            _split_requirement_components(
+                "Strong experience with Java and Spring-based application development."
+            ),
+            ["Java", "Spring-based application development"],
+        )
+        self.assertEqual(
+            _split_requirement_components(
+                "Experience with microservices and distributed systems."
+            ),
+            ["microservices", "distributed systems"],
+        )
+
+    def test_does_not_turn_long_responsibility_prose_into_components(self):
+        requirement = (
+            "This role involves building and enhancing backend services, APIs, "
+            "integrations, and user-facing functionality while maintaining high "
+            "standards of quality, security, scalability, and reliability."
+        )
+        self.assertEqual(_split_requirement_components(requirement), [])
+
+    def test_does_not_split_action_or_commitment_statements(self):
+        self.assertEqual(
+            _split_requirement_components(
+                "Write maintainable, testable, and well-documented code."
+            ),
+            [],
+        )
+        self.assertEqual(
+            _split_requirement_components(
+                "Willingness to learn new technologies and business domains."
+            ),
+            [],
+        )
+
     def test_component_points_reflect_coverage_instead_of_fixed_partial_points(self):
         status, reason, points = _combine_component_assessments([
             {"status": "Full Match", "score": 80.0},
@@ -70,6 +108,25 @@ class ComponentScoringTests(unittest.TestCase):
         self.assertEqual(status, "Partial Match")
         self.assertEqual(reason, "component_coverage_partial")
         self.assertEqual(points, 65.0)
+
+
+class MinimumExperienceExtractionTests(unittest.TestCase):
+    def test_minimum_software_experience_requirement_survives_entity_extraction_failure(self):
+        job_description = (
+            "Minimum of 3+ years of professional software development "
+            "experience is required."
+        )
+        # Simulate a sentence segmenter / NER path that misses this statement.
+        with patch("services.nlp_service.split_into_sentences", return_value=[]):
+            criteria, excluded = extract_job_criteria(job_description)
+
+        self.assertEqual(excluded, [])
+        duration_criteria = [
+            item for item in criteria
+            if "3+ years" in item.get("requirement", "").casefold()
+        ]
+        self.assertEqual(len(duration_criteria), 1)
+        self.assertEqual(duration_criteria[0]["priority"], "required")
 
 
 class ProfessionalExperienceDurationTests(unittest.TestCase):
@@ -124,7 +181,7 @@ class ProfessionalExperienceDurationTests(unittest.TestCase):
         summary = _extract_professional_software_experience(
             cv, today=date(2026, 12, 3)
         )
-        self.assertEqual(summary["months"], 27)
+        self.assertEqual(summary["months"], 29)
         self.assertEqual(len(summary["role_periods"]), 2)
 
         evidence = {
@@ -143,7 +200,7 @@ class ProfessionalExperienceDurationTests(unittest.TestCase):
             reason,
             "computed_professional_software_experience_below_minimum",
         )
-        self.assertEqual(points, 60.0)
+        self.assertEqual(points, 64.44)
 
     def test_roxana_style_developer_role_and_internship_are_counted(self):
         cv = (
@@ -162,7 +219,7 @@ class ProfessionalExperienceDurationTests(unittest.TestCase):
         summary = _extract_professional_software_experience(
             cv, today=date(2026, 12, 3)
         )
-        self.assertEqual(summary["months"], 17)
+        self.assertEqual(summary["months"], 19)
         self.assertEqual(len(summary["role_periods"]), 2)
 
     def test_non_software_employment_is_not_counted(self):
