@@ -76,6 +76,12 @@ class ComponentScoringTests(unittest.TestCase):
             "standards of quality, security, scalability, and reliability."
         )
         self.assertEqual(_split_requirement_components(requirement), [])
+        self.assertEqual(
+            _split_requirement_components(
+                "Building and enhancing backend services and integrations."
+            ),
+            [],
+        )
 
     def test_does_not_split_action_or_commitment_statements(self):
         self.assertEqual(
@@ -280,7 +286,7 @@ class ProfessionalExperienceDurationTests(unittest.TestCase):
         )
         self.assertEqual(points, 40.28)
 
-    def test_roxana_style_developer_role_and_internship_are_counted(self):
+    def test_roxana_style_developer_role_counts_but_internship_does_not(self):
         cv = (
             "Experience\n"
             "Junior Java Developer\n"
