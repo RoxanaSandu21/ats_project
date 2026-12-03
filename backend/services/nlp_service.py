@@ -1084,13 +1084,19 @@ def _evidence_support_level(requirement_text: str, evidence: dict) -> str:
     # IT help-desk label. The task and the production environment are the
     # relevant evidence for this qualification.
     if "troubleshoot" in requirement and "production" in requirement:
-        production_environment = has((r"\b(production|staging)\b",))
+        production_environment = has((r"\bproduction\b",))
+        staging_environment = has((r"\bstaging\b",))
         troubleshooting_action = has((
             r"\b(troubleshoot(?:s|ed|ing)?|investigat(?:e|es|ed|ing)|"
             r"debug(?:s|ged|ging)?|diagnos(?:e|es|ed|ing)|root cause)\b",
         ))
         if production_environment and troubleshooting_action:
             return "direct"
+        if troubleshooting_action and (staging_environment or not production_environment):
+            # General/support or staging troubleshooting is transferable,
+            # but it does not establish experience in production.
+            return "contextual"
+        return "none"
 
     if "troubleshoot" in requirement or "support environment" in requirement:
         support_environment = has((

@@ -404,5 +404,32 @@ class JavaTechnicalEntityScoringTests(unittest.TestCase):
         self.assertEqual(reason, "explicit_named_technical_skills_in_action_evidence")
         self.assertEqual(points, 80.0)
 
+
+    def test_service_desk_troubleshooting_does_not_prove_production_experience(self):
+        requirement = {
+            "requirement": "Experience troubleshooting production environments.",
+            "category": "technical skill",
+            "criterion_type": "qualification",
+            "entities": [],
+        }
+        evidence = {
+            "label": "Service Desk Analyst role context",
+            "quote": (
+                "Service Desk Analyst. Executed automated system diagnostics and OS "
+                "performance troubleshooting using PowerShell scripts across enterprise endpoints."
+            ),
+            "text": (
+                "Service Desk Analyst. Executed automated system diagnostics and OS "
+                "performance troubleshooting using PowerShell scripts across enterprise endpoints."
+            ),
+            "evidence_type": "action_statement",
+        }
+
+        status, reason, points = _assess_evidence(requirement, evidence, 0.90)
+
+        self.assertEqual(status, "Partial Match")
+        self.assertEqual(reason, "contextual_transferable_evidence")
+        self.assertEqual(points, 50.0)
+
 if __name__ == "__main__":
     unittest.main()
