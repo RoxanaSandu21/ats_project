@@ -826,22 +826,6 @@ def _evidence_support_level(requirement_text: str, evidence: dict) -> str:
         # that its discipline matches the fields requested by the posting.
         return "contextual"
 
-    # REST/RESTful API work is directly evidenced by an action on the same
-    # named capability. This also covers cases where GLiNER does not emit an
-    # API entity for a short job requirement.
-    if re.search(r"\brest(?:ful)?\s+apis?\b", requirement):
-        api_mention = has((r"\brest(?:ful)?\s+apis?\b",))
-        api_action = has((
-            r"\b(build|built|building|develop|developed|developing|implement|implemented|"
-            r"implementing|create|created|creating|consume|consumed|consuming|maintain|maintained)\b",
-        ))
-        if api_mention and api_action:
-            return "direct"
-        if api_mention and evidence.get("evidence_type") in (
-            "skills_list", "experience_context", "context_window", "context"
-        ):
-            return "contextual"
-
     if re.search(r"\benglish\b|language proficiency", requirement):
         explicitly_named = bool(re.search(r"\benglish\b", quote))
         explicit_level = has((
@@ -1226,6 +1210,31 @@ def _assess_evidence(
         # Customer-facing roles, software debugging, and English CV text are
         # useful transferable context, not proof of the exact job criterion.
         return "Partial Match", "contextual_transferable_evidence", 50.0
+
+    # A REST API action is direct only when every other named technology in the
+    # same requirement is also present. This prevents a REST-only passage from
+    # satisfying a broader Java/Spring + REST requirement.
+    requirement_text_for_api = requirement.get("requirement", "")
+    quote_text_for_api = evidence.get("quote") or evidence.get("text") or ""
+    if re.search(r"\brest(?:ful)?\s+apis?\b", requirement_text_for_api, re.IGNORECASE):
+        api_present = bool(re.search(r"\brest(?:ful)?\s+apis?\b", quote_text_for_api, re.IGNORECASE))
+        api_action = bool(re.search(
+            r"\b(build|built|building|develop|developed|developing|implement|implemented|"
+            r"implementing|create|created|creating|consume|consumed|consuming|maintain|maintained)\b",
+            quote_text_for_api,
+            re.IGNORECASE,
+        ))
+        if api_present and api_action:
+            api_matched, api_required = _explicit_technical_entity_matches(requirement, evidence)
+            all_named_technologies_present = (
+                not api_required or len(api_matched) == len(api_required)
+            )
+            if all_named_technologies_present and evidence_type == "action_statement":
+                return "Full Match", "direct_source_grounded_task_evidence", 80.0
+            if api_present and evidence_type in (
+                "skills_list", "experience_context", "context_window", "context"
+            ):
+                return "Partial Match", "explicit_but_limited_or_context_only_evidence", 50.0
 
     if support_level == "direct":
         quote = (evidence.get("quote") or evidence.get("text") or "").casefold()

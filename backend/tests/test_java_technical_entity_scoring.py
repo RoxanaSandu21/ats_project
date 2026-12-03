@@ -329,5 +329,29 @@ class JavaTechnicalEntityScoringTests(unittest.TestCase):
         self.assertEqual(reason, "no_exact_named_technical_entity_evidence")
         self.assertEqual(points, 0.0)
 
+
+    def test_rest_api_action_does_not_skip_other_required_technologies(self):
+        requirement = {
+            "requirement": "Build REST APIs using Java and Spring Boot.",
+            "category": "technical skill",
+            "criterion_type": "responsibility",
+            "entities": [
+                {"text": "REST APIs", "type": "technical skill"},
+                {"text": "Java", "type": "language"},
+                {"text": "Spring Boot", "type": "software"},
+            ],
+        }
+        evidence = {
+            "quote": "Implemented REST APIs using Java for certificate workflows.",
+            "text": "Implemented REST APIs using Java for certificate workflows.",
+            "evidence_type": "action_statement",
+        }
+
+        status, reason, points = _assess_evidence(requirement, evidence, 0.85)
+
+        self.assertEqual(status, "Partial Match")
+        self.assertEqual(reason, "partial_named_technical_skill_overlap")
+        self.assertEqual(points, 50.0)
+
 if __name__ == "__main__":
     unittest.main()
