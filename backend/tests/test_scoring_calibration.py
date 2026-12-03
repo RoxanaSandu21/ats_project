@@ -410,6 +410,15 @@ class EducationInferenceTests(unittest.TestCase):
         evidence = {"quote": quote, "text": quote, "evidence_type": "context"}
         self.assertEqual(_evidence_support_level(self.REQUIREMENT, evidence), "none")
 
+    def test_three_academic_year_engineering_bachelors_programme_is_inferred(self):
+        quote = (
+            "Microelectronics\\n"
+            "Faculty of Electronics, Telecommunications and Information Technology\\n"
+            "Oct 2021 - July 2024"
+        )
+        evidence = {"quote": quote, "text": quote, "evidence_type": "context"}
+        self.assertEqual(_evidence_support_level(self.REQUIREMENT, evidence), "inferred")
+
     def test_short_engineering_course_is_not_inferred_as_a_bachelors_degree(self):
         quote = (
             "Microelectronics and Optoelectronics\n"
