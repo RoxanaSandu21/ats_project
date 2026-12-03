@@ -254,6 +254,12 @@ def _job_exclusion_reason(text: str):
 
     if JOB_SECTION_HEADING_PATTERN.fullmatch(normalized):
         return "Section heading; it does not define an assessable candidate criterion."
+
+    if re.match(r"^this role involves\b", lowered):
+        return (
+            "High-level role summary; specific responsibilities and qualifications are scored separately "
+            "to avoid counting the same work more than once."
+        )
     if _is_employer_benefit(normalized):
         if re.search(r"\b(compensation|salary|pay range)\b", lowered):
             return "Compensation information; it must not affect candidate compatibility."
