@@ -347,7 +347,13 @@ def _requirement_group_key(requirement: dict) -> str:
     if re.search(r"\b(mailbox|ola|slas?|service level agreement)\b", text):
         return "service_level_monitoring"
 
-    # Explicit incident/request logging stays with service-desk incident work,    # even when the logged request happens to concern a video conference.    if (        re.search(r"\b(record|recording|log|logging|tracking|track)\b", text)        and re.search(r"\b(incidents?|service requests?|tickets?|requests?)\b", text)    ):        return "incident_and_troubleshooting"
+    # Explicit incident/request logging stays with service-desk incident work,
+    # even when the logged request happens to concern a video conference.
+    if (
+        re.search(r"\b(record|recording|log|logging|tracking|track)\b", text)
+        and re.search(r"\b(incidents?|service requests?|tickets?|requests?)\b", text)
+    ):
+        return "incident_and_troubleshooting"
 
     if re.search(r"\b(audio[- ]visual|\bav support\b|video conference|video conferencing)\b", text) or (
         "video" in text and "audio" in text
@@ -685,12 +691,17 @@ def extract_cv_evidence(cv_text: str) -> List[dict]:
             raw_items.append((writing_sample, "language_context"))
 
     evidence = []
-    by_normalized_text = {}
-    for text, evidence_type in raw_items:
-        normalized = re.sub(r"\s+", " ", text.casefold()).strip()
-        if not normalized:
+        # The chosen English writing sample often duplicates a sentence/context
+        # window already added above. Merge its language marker instead of
+        # dropping it during deduplication.
+        existing = by_normalized_text.get(normalized)
+        if existing is not None:
+            if evidence_type == "language_context":
+                existing["is_english_writing_sample"] = True
+                existing["language_context_label"] = "English-language resume excerpt"
             continue
-
+        entities = _unique_entities(text)
+        item = {
         # The chosen English writing sample often duplicates a sentence/context        # window already added above. Merge its language marker instead of
         # dropping it during deduplication.        existing = by_normalized_text.get(normalized)
         if existing is not None:            if evidence_type == "language_context":
@@ -1032,21 +1043,28 @@ def _evidence_support_level(requirement_text: str, evidence: dict) -> str:
             "skills_list", "experience_context", "context_window"
         ):
             return "contextual"
-        return "none"
-
-    if "mailbox" in requirement or "ola" in requirement or "sla" in requirement:
-        service_level_mention = has((
+        )
+        service_level_object = (
             r"\b(shared )?mailboxes?\b|\b(?:ola|sla)s?\b|"
-            r"\bservice level agreements?\b|\bservice levels?\b",
-        ))
-        service_level_action = (
-            r"\b(manag(?:e|es|ed|ing)|monitor(?:s|ed|ing)?|track(?:s|ed|ing)?|"
-            r"follow(?:s|ed|ing)?|maintain(?:s|ed|ing)?|review(?:s|ed|ing)?|"
-            r"administer(?:s|ed|ing)?|measur(?:e|es|ed|ing))\b"
-        )        service_level_object = (
-            r"\b(shared )?mailboxes?\b|\b(?:ola|sla)s?\b|"
-            r"\bservice level agreements?\b|\bservice levels?\b"        )
+            r"\bservice level agreements?\b|\bservice levels?\b"
+        )
         # Group each alternative explicitly. Without these non-capturing
+        # groups, the regex alternation can match an object mention alone.
+        service_level_activity = bool(
+            re.search(
+                rf"(?:{service_level_action})[^.!?;]{{0,60}}(?:{service_level_object})|"
+                rf"(?:{service_level_object})[^.!?;]{{0,60}}(?:{service_level_action})",
+                text,
+                re.IGNORECASE,
+            )
+        )
+        if service_level_mention and service_level_activity:
+            return "direct"
+        if service_level_mention and evidence.get("evidence_type") in (
+            "skills_list", "experience_context", "context_window"
+        ):
+            return "contextual"
+        return "none"
         # groups, the regex alternation can match an object mention alone.
         service_level_activity = bool(
             re.search(
