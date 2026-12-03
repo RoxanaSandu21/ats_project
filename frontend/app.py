@@ -116,6 +116,8 @@ def show_evaluation_details(bias_report, weighted_score=None, ollama_score=None)
                         "no_dated_professional_software_roles_found",
                     ):
                         st.markdown("**Calculated professional experience from CV role dates**")
+                    elif item.get("evidence_strength") == "inferred_bachelor_from_completed_relevant_university_study":
+                        st.markdown("**Inferred bachelor-level qualification from programme and completed dates**")
                     elif item.get("evidence_strength") == "contextual_transferable_evidence":
                         st.markdown("**Transferable CV context (not direct proof of the exact task)**")
                     elif item.get("evidence_strength") == "component_coverage_partial":
@@ -180,12 +182,13 @@ def show_evaluation_details(bias_report, weighted_score=None, ollama_score=None)
                 hide_index=True,
             )
 
-    st.markdown("#### ⚖️ Bias-indicator scan (limited heuristic)")
+    st.markdown("#### ⚖️ Bias-indicator scan (not a fairness audit)")
     st.json({k: v for k, v in (bias_report or {}).items() if k != "match_details"})
     st.caption(
-        "This detector currently searches CV text for photo references and marital/family terms only. "
+        "This detector searches CV text for photo references and marital/family terms only. "
         "It does not measure disparate impact, infer protected characteristics, or establish that the "
-        "recruitment process or scoring model is fair. 'Low' means no configured text indicators were found."
+        "recruitment process or scoring model is fair. 'Not assessed' means no configured text indicators "
+        "were found; it must not be interpreted as a low-bias or fair outcome."
     )
 
 
