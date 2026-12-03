@@ -195,8 +195,45 @@ if menu == "Manage Jobs":
         response = requests.get(f"{API_URL}/jobs/", timeout=15)
         if response.status_code == 200 and response.json():
             for job in response.json():
-                with st.expander(f"🔹 {job['title']} (ID: {job['id']})"):
+                job_id_to_delete = job["id"]
+                with st.expander(f"🔹 {job['title']} (ID: {job_id_to_delete})"):
                     st.write(job["description"])
+                    pending_job = st.session_state.get("confirm_delete_job_id")
+                    if pending_job == job_id_to_delete:
+                        st.warning(
+                            "This permanently deletes the job and its evaluations. "
+                            "Candidate profiles and uploaded CV files will be kept."
+                        )
+                        confirm_col, cancel_col = st.columns(2)
+                        if confirm_col.button(
+                            "Confirm delete job",
+                            key=f"confirm_delete_job_{job_id_to_delete}",
+                            type="primary",
+                        ):
+                            try:
+                                delete_response = requests.delete(
+                                    f"{API_URL}/jobs/{job_id_to_delete}/", timeout=30
+                                )
+                                if delete_response.status_code == 200:
+                                    st.session_state.pop("confirm_delete_job_id", None)
+                                    st.success("Job deleted successfully.")
+                                    st.rerun()
+                                else:
+                                    st.error(f"Could not delete job: {delete_response.text}")
+                            except requests.RequestException as exc:
+                                st.error(f"API connection error: {exc}")
+                        if cancel_col.button(
+                            "Cancel",
+                            key=f"cancel_delete_job_{job_id_to_delete}",
+                        ):
+                            st.session_state.pop("confirm_delete_job_id", None)
+                            st.rerun()
+                    elif st.button(
+                        "🗑️ Delete job",
+                        key=f"delete_job_{job_id_to_delete}",
+                    ):
+                        st.session_state["confirm_delete_job_id"] = job_id_to_delete
+                        st.rerun()
         elif response.status_code == 200:
             st.info("No jobs have been created yet.")
     except requests.RequestException as exc:
@@ -281,6 +318,46 @@ elif menu == "Evaluate Candidates":
                             candidate.get("bias_report", {}),
                             candidate.get("match_score"),
                         )
+
+                        candidate_id = candidate.get("candidate_id")
+                        pending_candidate = st.session_state.get("confirm_delete_candidate_id")
+                        if pending_candidate == candidate_id:
+                            st.warning(
+                                "This permanently deletes the candidate profile, uploaded CV, "
+                                "and all evaluations for this candidate across every job."
+                            )
+                            confirm_col, cancel_col = st.columns(2)
+                            if confirm_col.button(
+                                "Confirm delete candidate",
+                                key=f"confirm_delete_candidate_{candidate_id}",
+                                type="primary",
+                            ):
+                                try:
+                                    delete_response = requests.delete(
+                                        f"{API_URL}/candidates/{candidate_id}/", timeout=30
+                                    )
+                                    if delete_response.status_code == 200:
+                                        st.session_state.pop("confirm_delete_candidate_id", None)
+                                        st.success("Candidate and associated evaluations deleted.")
+                                        st.rerun()
+                                    else:
+                                        st.error(
+                                            f"Could not delete candidate: {delete_response.text}"
+                                        )
+                                except requests.RequestException as exc:
+                                    st.error(f"API connection error: {exc}")
+                            if cancel_col.button(
+                                "Cancel",
+                                key=f"cancel_delete_candidate_{candidate_id}",
+                            ):
+                                st.session_state.pop("confirm_delete_candidate_id", None)
+                                st.rerun()
+                        elif st.button(
+                            "🗑️ Delete candidate",
+                            key=f"delete_candidate_{candidate_id}",
+                        ):
+                            st.session_state["confirm_delete_candidate_id"] = candidate_id
+                            st.rerun()
             else:
                 st.info("No candidates have been evaluated for this job yet.")
         except requests.RequestException as exc:
