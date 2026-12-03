@@ -347,8 +347,7 @@ def _requirement_group_key(requirement: dict) -> str:
     if re.search(r"\b(mailbox|ola|slas?|service level agreement)\b", text):
         return "service_level_monitoring"
 
-    # Explicit incident/request logging stays with service-desk incident work,
-    # even when the logged request happens to concern a video conference.
+    # Explicit incident/request logging stays with service-desk incident work,    # even when the logged request happens to concern a video conference.
     if (
         re.search(r"\b(record|recording|log|logging|tracking|track)\b", text)
         and re.search(r"\b(incidents?|service requests?|tickets?|requests?)\b", text)
@@ -697,8 +696,7 @@ def extract_cv_evidence(cv_text: str) -> List[dict]:
         if not normalized:
             continue
 
-        # The chosen English writing sample often duplicates a sentence/context
-        # window already added above. Merge its language marker instead of
+        # The chosen English writing sample often duplicates a sentence/context        # window already added above. Merge its language marker instead of
         # dropping it during deduplication.
         existing = by_normalized_text.get(normalized)
         if existing is not None:
@@ -1047,8 +1045,7 @@ def _evidence_support_level(requirement_text: str, evidence: dict) -> str:
         service_level_activity = bool(
             re.search(
                 rf"(?:{service_level_action})[^.!?;]{{0,60}}(?:{service_level_object})|"
-                rf"(?:{service_level_object})[^.!?;]{{0,60}}(?:{service_level_action})",
-                text,
+                rf"(?:{service_level_object})[^.!?;]{{0,60}}(?:{service_level_action})",                text,
                 re.IGNORECASE,
             )
         )
@@ -1397,8 +1394,7 @@ def _assess_evidence(
     if requirement.get("criterion_type") == "responsibility" and evidence_type == "skills_list":
         return "Missing", "skills_list_does_not_demonstrate_responsibility", 0.0
 
-    # Exact named-technology matching is for individual requirements only.
-    # Grouped capabilities (notably ID 11's troubleshooting/incident criterion)
+    # Exact named-technology matching is for individual requirements only.    # Grouped capabilities (notably ID 11's troubleshooting/incident criterion)
     # combine different duties and tool references; treating every extracted
     # entity in that group as a required technology creates false evidence.
     group_key = requirement.get("group_key")
@@ -1483,6 +1479,72 @@ def _calculate_weighted_match_score(requirement_details: List[dict]) -> float:
         weighted_total += float(item.get("score", 0) or 0) * weight
         total_weight += weight
     return round(weighted_total / total_weight, 2) if total_weight else 0.0
+
+
+def _aggregate_relevant_evidence(
+    evidence: List[dict],
+    similarities: List[float],
+    min_similarity: float = 0.30,
+    max_passages: int = 4,
+):
+    """Combine separate relevant CV excerpts as partial-only supporting context.
+
+    Retrieval commonly finds tools, actions, and outcomes in different CV
+    bullets. Combining a few relevant passages can expose that evidence, but
+    the resulting bundle is never allowed to establish a Full Match: separate
+    excerpts may come from different roles or projects and lack a shared
+    context.
+    """
+    ranked = sorted(
+        (
+            (index, float(score))
+            for index, score in enumerate(similarities)
+            if score >= min_similarity
+            and evidence[index].get("evidence_type") != "heading_or_title"
+        ),
+        key=lambda item: item[1],
+        reverse=True,
+    )
+    selected = []
+    seen = set()
+    for index, score in ranked:
+        item = evidence[index]
+        quote = item.get("quote") or item.get("text") or ""
+        normalized = re.sub(r"\\s+", " ", quote.casefold()).strip()
+        if not normalized or normalized in seen:
+            continue
+        seen.add(normalized)
+        selected.append((item, score))
+        if len(selected) >= max_passages:
+            break
+
+    if len(selected) < 2:
+        return None, 0.0
+
+    combined_text = "\\n[Separate CV excerpt]\\n".join(
+        item.get("quote") or item.get("text") or ""
+        for item, _ in selected
+    )
+    combined_entities = []
+    seen_entities = set()
+    for item, _ in selected:
+        for entity in item.get("entities", []):
+            key = (
+                (entity.get("text") or "").casefold(),
+                (entity.get("type") or "").casefold(),
+            )
+            if key not in seen_entities and key[0]:
+                seen_entities.add(key)
+                combined_entities.append(entity)
+
+    return ({
+        "label": "Combined relevant CV excerpts",
+        "quote": combined_text,
+        "text": combined_text,
+        "evidence_type": "context_window",
+        "entities": combined_entities,
+        "combined_passages": len(selected),
+    }, max(score for _, score in selected))
 
 def calculate_hybrid_match_score(job_description: str, cv_text: str) -> dict:
     """Group related job duties, retrieve CV evidence, and score with Ollama-compatible weights."""
@@ -1612,6 +1674,30 @@ def calculate_hybrid_match_score(job_description: str, cv_text: str) -> dict:
             best_similarity = float(best_similarity_per_evidence[best_idx].item())
             best_evidence = evidence[best_idx]
             status, strength, points = assessed[best_idx]
+
+            # A capability may be documented across separate bullets (for
+            # example, a tool in the skills section and its use in a role).
+            # Consider a small bundle of semantically relevant excerpts, but
+            # cap its contribution at Partial Match so unrelated roles/projects
+            # can never combine into proof of a complete requirement.
+            combined_evidence, combined_similarity = _aggregate_relevant_evidence(
+                evidence,
+                [float(value.item()) for value in best_similarity_per_evidence],
+            )
+            if combined_evidence is not None and status != "Full Match":
+                combined_status, combined_reason, combined_points = _assess_evidence(
+                    grouped_assessment_requirement,
+                    combined_evidence,
+                    combined_similarity,
+                    entity_embeddings,
+                    entity_indices,
+                )
+                if combined_status != "Missing":
+                    status = "Partial Match"
+                    strength = "combined_passages_partial_only"
+                    points = 50.0
+                    best_evidence = combined_evidence
+                    best_similarity = combined_similarity
 
             closest_idx = max(
                 candidate_indices,
@@ -1748,7 +1834,6 @@ def evaluate_bias(cv_text: str) -> dict:
         "recommendation": "Review and minimize unnecessary personal data." if warnings else
             "No configured indicators detected. This heuristic check does not establish that the process is fair."
     }
-
 
 def _extract_phone_number(text: str) -> str:
     """Extract Romanian mobile numbers even when digits are separated by spaces."""
