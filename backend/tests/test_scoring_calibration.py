@@ -118,7 +118,8 @@ class MinimumExperienceExtractionTests(unittest.TestCase):
         )
         # Simulate a sentence segmenter / NER path that misses this statement.
         with patch("services.nlp_service.split_into_sentences", return_value=[]):
-            criteria, excluded = extract_job_criteria(job_description)
+            with patch("services.nlp_service._unique_entities", return_value=[]):
+                criteria, excluded = extract_job_criteria(job_description)
 
         self.assertEqual(excluded, [])
         duration_criteria = [
