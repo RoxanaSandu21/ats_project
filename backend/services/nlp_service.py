@@ -810,9 +810,6 @@ def _education_completion_status(text: str, anchor_start: int, anchor_end: int):
     context_end = min(len(text), anchor_end + 150)
     nearby = text[context_start:context_end]
 
-    if _EDUCATION_IN_PROGRESS_PATTERN.search(nearby):
-        return False
-
     ranges = [
         match for match in _EDUCATION_DATE_RANGE_PATTERN.finditer(text)
         if match.end() >= context_start and match.start() <= context_end
@@ -844,6 +841,8 @@ def _education_completion_status(text: str, anchor_start: int, anchor_end: int):
             return False
         return True
 
+    if _EDUCATION_IN_PROGRESS_PATTERN.search(nearby):
+        return False
     if _EDUCATION_COMPLETED_PATTERN.search(nearby):
         return True
     return None
