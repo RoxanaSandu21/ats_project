@@ -543,12 +543,13 @@ def extract_job_criteria(job_description: str) -> Tuple[List[dict], List[dict]]:
         ):
             continue
         category = "qualification"
+        priority, priority_source = _priority(statement, "qualification")
         requirements.append({
             "requirement": statement,
             "category": category,
             "criterion_type": "qualification",
-            "priority": "required",
-            "priority_source": "explicit minimum years requirement",
+            "priority": priority,
+            "priority_source": priority_source,
             "entities": _unique_entities(statement),
             "source_text": statement,
         })
