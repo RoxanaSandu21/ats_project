@@ -1,5 +1,6 @@
 import fitz
 import re
+from datetime import date
 from typing import Dict, List, Tuple
 from sentence_transformers import SentenceTransformer, util
 from gliner import GLiNER
@@ -798,6 +799,162 @@ _EDUCATION_COMPLETED_PATTERN = re.compile(
     re.IGNORECASE,
 )
 
+_EXPERIENCE_SECTION_HEADING_PATTERN = re.compile(
+    r"^(?:professional\s+experience|work\s+experience|employment\s+history|experience)\s*:?$",
+    re.IGNORECASE,
+)
+_EXPERIENCE_SECTION_END_PATTERN = re.compile(
+    r"^(?:education|academic\s+background|projects?|selected\s+projects|"
+    r"skills?|technical\s+skills|technologies|certifications?|languages|"
+    r"additional\s+information|interests?)\s*:?$",
+    re.IGNORECASE,
+)
+_SOFTWARE_ROLE_PATTERN = re.compile(
+    r"\b(?:software|java|python|backend|back[- ]end|full[- ]stack|web|"
+    r"application|frontend|front[- ]end)\s+"
+    r"(?:engineer|developer|programmer|intern|consultant)\b|"
+    r"\b(?:junior|senior|lead)\s+(?:[a-z0-9+#.-]+\s+)?developer\b",
+    re.IGNORECASE,
+)
+_EXPERIENCE_MONTHS = {
+    "jan": 1, "feb": 2, "mar": 3, "apr": 4,
+    "may": 5, "jun": 6, "jul": 7, "aug": 8,
+    "sep": 9, "oct": 10, "nov": 11, "dec": 12,
+}
+_MINIMUM_YEARS_PATTERN = re.compile(
+    r"\b(\d+(?:\.\d+)?)\s*\+?\s*(?:years?|yrs?)\b",
+    re.IGNORECASE,
+)
+
+
+def _month_year_index(token: str, today: date = None):
+    """Convert a month/year token or Present into a comparable month index."""
+    if token.casefold() in {"present", "current", "ongoing"}:
+        current = today or date.today()
+        return current.year * 12 + current.month - 1
+
+    year_match = re.search(r"\b((?:19|20)\d{2})\b", token)
+    if not year_match:
+        return None
+    month_match = re.search(
+        r"\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|"
+        r"jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|"
+        r"nov(?:ember)?|dec(?:ember)?)\b",
+        token,
+        re.IGNORECASE,
+    )
+    month = _EXPERIENCE_MONTHS.get(month_match.group(1)[:3].casefold(), 1) if month_match else 1
+    return int(year_match.group(1)) * 12 + month - 1
+
+
+def _extract_professional_software_experience(cv_text: str, today: date = None) -> dict:
+    """Calculate non-overlapping months in explicitly titled software-development roles.
+
+    Only entries under an Experience section are considered. Projects, education,
+    sales, customer service, and IT support roles are not counted as professional
+    software-development employment.
+    """
+    lines = cv_text.splitlines()
+    section_start = next(
+        (
+            index for index, line in enumerate(lines)
+            if _EXPERIENCE_SECTION_HEADING_PATTERN.match(line.strip())
+        ),
+        None,
+    )
+    if section_start is None:
+        return {"months": 0, "role_periods": []}
+
+    section_end = next(
+        (
+            index for index in range(section_start + 1, len(lines))
+            if _EXPERIENCE_SECTION_END_PATTERN.match(lines[index].strip())
+        ),
+        len(lines),
+    )
+    section_lines = lines[section_start + 1:section_end]
+    section_text = "\n".join(section_lines)
+    intervals = []
+    role_periods = []
+
+    for match in _EDUCATION_DATE_RANGE_PATTERN.finditer(section_text):
+        line_index = section_text.count("\n", 0, match.start())
+        context_lines = section_lines[max(0, line_index - 3):line_index + 1]
+        role_context = " ".join(line.strip() for line in context_lines if line.strip())
+        role_match = _SOFTWARE_ROLE_PATTERN.search(role_context)
+        if not role_match:
+            continue
+
+        start_index = _month_year_index(match.group("start"), today)
+        end_index = _month_year_index(match.group("end"), today)
+        if start_index is None or end_index is None or end_index <= start_index:
+            continue
+
+        intervals.append((start_index, end_index))
+        role_periods.append({
+            "role": role_match.group(0),
+            "date_range": match.group(0),
+            "source_context": role_context,
+        })
+
+    if not intervals:
+        return {"months": 0, "role_periods": []}
+
+    # Merge overlapping employment periods so concurrent roles are not double-counted.
+    merged = []
+    for start_index, end_index in sorted(intervals):
+        if not merged or start_index > merged[-1][1]:
+            merged.append([start_index, end_index])
+        else:
+            merged[-1][1] = max(merged[-1][1], end_index)
+
+    total_months = sum(end_index - start_index for start_index, end_index in merged)
+    return {"months": total_months, "role_periods": role_periods}
+
+
+def _minimum_experience_years(requirement_text: str):
+    """Return a stated minimum years threshold, if one is present."""
+    match = _MINIMUM_YEARS_PATTERN.search(requirement_text or "")
+    return float(match.group(1)) if match else None
+
+
+def _is_professional_software_experience_requirement(requirement_text: str) -> bool:
+    text = (requirement_text or "").casefold()
+    return (
+        _minimum_experience_years(text) is not None
+        and "experience" in text
+        and ("software development" in text or "software engineering" in text)
+    )
+
+
+def _build_professional_experience_evidence(cv_text: str) -> dict:
+    """Create transparent calculated evidence from role titles and employment dates."""
+    summary = _extract_professional_software_experience(cv_text)
+    if summary["months"] <= 0:
+        return None
+
+    months = summary["months"]
+    years = months / 12
+    periods = "; ".join(
+        f"{item['role']} — {item['date_range']}"
+        for item in summary["role_periods"]
+    )
+    excerpt = (
+        f"Calculated professional software-development experience: {months} months "
+        f"({years:.2f} years), based only on employment periods under the CV's "
+        f"Experience section. Counted roles: {periods}."
+    )
+    return {
+        "text": excerpt,
+        "quote": excerpt,
+        "label": "Calculated professional experience from role titles and dates",
+        "type": "calculated_experience_duration",
+        "evidence_type": "calculated_experience_duration",
+        "entities": [],
+        "experience_months": months,
+        "experience_role_periods": summary["role_periods"],
+    }
+
 
 def _education_completion_status(text: str, anchor_start: int, anchor_end: int):
     """Return True for completed, False for in-progress, or None if unproven.
@@ -1357,6 +1514,24 @@ def _assess_evidence(
         return "Missing", "title_only_not_evidence", 0.0
 
     requirement_text = requirement.get("requirement", "")
+    if evidence_type == "calculated_experience_duration":
+        minimum_years = _minimum_experience_years(requirement_text)
+        if minimum_years is not None and _is_professional_software_experience_requirement(requirement_text):
+            required_months = minimum_years * 12
+            documented_months = float(evidence.get("experience_months", 0) or 0)
+            if documented_months >= required_months:
+                return (
+                    "Full Match",
+                    "computed_professional_software_experience_meets_minimum",
+                    80.0,
+                )
+            proportional_points = round(80.0 * documented_months / required_months, 2) if required_months else 0.0
+            return (
+                "Partial Match",
+                "computed_professional_software_experience_below_minimum",
+                min(proportional_points, 79.99),
+            )
+
     support_level = _evidence_support_level(requirement_text, evidence)
     if (
         support_level == "direct"
@@ -1516,6 +1691,205 @@ def _assess_evidence(
     return "Missing", "retrieved_passage_lacks_sufficient_support", 0.0
 
 
+def _split_requirement_components(requirement_text: str) -> List[str]:
+    """Split list-like criteria into independently assessable requirement components.
+
+    This is syntax-driven rather than a hardcoded technology vocabulary. It is
+    intentionally disabled for degree, language, and minimum-years criteria,
+    which have dedicated evidence rules.
+    """
+    text = re.sub(r"\s+", " ", (requirement_text or "")).strip(" .;:")
+    lowered = text.casefold()
+    if (
+        not text
+        or re.search(r"\b(?:degree|bachelor|language proficiency|english)\b", lowered)
+        or _minimum_experience_years(text) is not None
+    ):
+        return []
+
+    text = re.sub(
+        r"^(?:(?:minimum|at least|strong|solid|proven|demonstrated)\s+)*"
+        r"(?:(?:professional\s+)?experience\s+(?:with|in|using|of)\s+|"
+        r"(?:knowledge|familiarity)\s+(?:of|with|in)\s+)",
+        "",
+        text,
+        flags=re.IGNORECASE,
+    )
+    parts = re.split(r"\s*[,;]\s*|\s+(?:and|or|as well as)\s+", text, flags=re.IGNORECASE)
+    cleaned = []
+    for part in parts:
+        part = re.sub(r"^(?:and|or|both|either)\s+", "", part, flags=re.IGNORECASE)
+        part = re.sub(
+            r"^(?:(?:professional\s+)?experience\s+(?:with|in|using|of)\s+)",
+            "",
+            part,
+            flags=re.IGNORECASE,
+        )
+        part = part.strip(" .;:-")
+        if not part:
+            continue
+        if re.fullmatch(r"(?:a|an|the|of|with|for|to|and|or|other)", part, re.IGNORECASE):
+            continue
+        cleaned.append(part)
+
+    # A single conjunction in ordinary prose is not enough to create a compound
+    # criterion. Require at least two meaningful fragments and keep lists bounded.
+    if 2 <= len(cleaned) <= 6:
+        return cleaned
+    return []
+
+
+def _combine_component_assessments(components: List[dict]):
+    """Combine component statuses without allowing one supported part to satisfy all."""
+    if not components:
+        return None
+    total_points = sum(float(item.get("score", 0) or 0) for item in components)
+    count = len(components)
+    if all(item.get("status") == "Full Match" for item in components):
+        return "Full Match", "all_requirement_components_supported", 80.0
+    if any(item.get("status") in ("Full Match", "Partial Match") for item in components):
+        # Preserve evidence granularity: two of three fully supported components
+        # score more than one of three, while the result remains Partial Match.
+        return "Partial Match", "component_coverage_partial", round(total_points / count, 2)
+    return "Missing", "no_requirement_components_supported", 0.0
+
+
+def _assess_requirement_components(
+    requirement: dict,
+    evidence: List[dict],
+    evidence_embeddings,
+    entity_embeddings=None,
+    entity_indices=None,
+):
+    """Assess compound/grouped requirements one component at a time."""
+    group_key = requirement.get("group_key")
+    source_details = requirement.get("source_details") or []
+    if group_key and not group_key.startswith("standalone:") and len(source_details) > 1:
+        component_texts = [
+            (item.get("requirement") or item.get("source_text") or "").strip()
+            for item in source_details
+        ]
+        component_texts = [item for item in component_texts if item]
+    elif not group_key or group_key.startswith("standalone:"):
+        component_texts = _split_requirement_components(requirement.get("requirement", ""))
+    else:
+        component_texts = []
+
+    if len(component_texts) < 2:
+        return None
+
+    candidate_indices = [
+        index for index, item in enumerate(evidence)
+        if item.get("evidence_type") != "heading_or_title"
+    ]
+    if not candidate_indices:
+        return None
+
+    component_embeddings = embedding_model.encode(
+        component_texts,
+        convert_to_tensor=True,
+        normalize_embeddings=True,
+        show_progress_bar=False,
+    )
+    similarity_matrix = util.cos_sim(component_embeddings, evidence_embeddings)
+    component_results = []
+
+    for component_index, component_text in enumerate(component_texts):
+        component_requirement = dict(requirement)
+        component_requirement["requirement"] = component_text
+        component_requirement["source_statements"] = [component_text]
+        component_requirement["source_details"] = []
+        component_requirement["group_key"] = "standalone:component"
+        component_requirement["entities"] = [
+            entity for entity in requirement.get("entities", [])
+            if _normalize_technical_entity(entity.get("text", ""))
+            and _normalize_technical_entity(entity.get("text", ""))
+            in _normalize_technical_entity(component_text)
+        ]
+
+        best = {
+            "status": "Missing",
+            "reason": "no_component_evidence",
+            "score": 0.0,
+            "similarity": 0.0,
+            "cv_evidence": "",
+            "evidence_type": "",
+        }
+        for evidence_index in candidate_indices:
+            evidence_item = evidence[evidence_index]
+            if evidence_item.get("evidence_type") == "calculated_experience_duration":
+                continue
+            similarity = float(similarity_matrix[component_index][evidence_index].item())
+            status, reason, points = _assess_evidence(
+                component_requirement,
+                evidence_item,
+                similarity,
+                entity_embeddings,
+                entity_indices,
+            )
+
+            # Semantic retrieval may identify a clearly relevant action passage
+            # even when the CV uses a product name instead of the job-post phrase.
+            # It can contribute Partial Match, but cannot create a Full Match
+            # without stronger lexical or named-entity support.
+            if status == "Missing" and not component_requirement.get("entities"):
+                quote = evidence_item.get("quote") or evidence_item.get("text") or ""
+                lexical_coverage = _requirement_evidence_coverage(component_text, quote)
+                if (
+                    evidence_item.get("evidence_type") == "action_statement"
+                    and similarity >= 0.66
+                    and lexical_coverage >= 0.20
+                ):
+                    status, reason, points = (
+                        "Partial Match",
+                        "semantically_retrieved_component_action_evidence",
+                        50.0,
+                    )
+
+            rank = {"Full Match": 2, "Partial Match": 1, "Missing": 0}
+            if (
+                rank[status] > rank[best["status"]]
+                or (
+                    rank[status] == rank[best["status"]]
+                    and similarity > best["similarity"]
+                )
+            ):
+                best = {
+                    "status": status,
+                    "reason": reason,
+                    "score": points,
+                    "similarity": similarity,
+                    "cv_evidence": evidence_item.get("quote") or evidence_item.get("text") or "",
+                    "evidence_type": evidence_item.get("evidence_type", "context"),
+                }
+
+        component_results.append({
+            "component": component_text,
+            **best,
+        })
+
+    combined = _combine_component_assessments(component_results)
+    if combined is None:
+        return None
+    supported = [item for item in component_results if item["status"] != "Missing"]
+    combined_quote = "\n\n".join(
+        f"[{item['component']}] {item['cv_evidence']}"
+        for item in supported
+        if item.get("cv_evidence")
+    )
+    confidence = max((item["similarity"] for item in supported), default=0.0)
+    return {
+        "status": combined[0],
+        "reason": combined[1],
+        "score": combined[2],
+        "components": component_results,
+        "component_count": len(component_results),
+        "component_coverage_count": len(supported),
+        "cv_evidence": combined_quote,
+        "confidence": confidence,
+    }
+
+
 def _calculate_weighted_match_score(requirement_details: List[dict]) -> float:
     """Use the same priority weights as the Ollama prototype."""
     weighted_total = 0.0
@@ -1598,6 +1972,9 @@ def calculate_hybrid_match_score(job_description: str, cv_text: str) -> dict:
 
     requirements, excluded = extract_job_criteria(job_description)
     evidence = extract_cv_evidence(cv_text)
+    calculated_experience = _build_professional_experience_evidence(cv_text)
+    if calculated_experience is not None:
+        evidence.append(calculated_experience)
     if not requirements:
         return {
             "score": 0.0,
@@ -1676,9 +2053,16 @@ def calculate_hybrid_match_score(job_description: str, cv_text: str) -> dict:
         grouped_assessment_requirement = dict(req)
         grouped_assessment_requirement["requirement"] = req.get("requirement", "")
 
+        is_duration_requirement = _is_professional_software_experience_requirement(
+            req.get("requirement", "")
+        )
         candidate_indices = [
             index for index, item in enumerate(evidence)
             if item.get("evidence_type") != "heading_or_title"
+            and (
+                item.get("evidence_type") != "calculated_experience_duration"
+                or is_duration_requirement
+            )
         ]
         if not candidate_indices:
             status, strength, points = "Missing", "no_substantive_cv_passage", 0.0
@@ -1732,6 +2116,25 @@ def calculate_hybrid_match_score(job_description: str, cv_text: str) -> dict:
                     best_evidence = combined_evidence
                     best_similarity = combined_similarity
 
+            component_assessment = _assess_requirement_components(
+                grouped_assessment_requirement,
+                evidence,
+                evidence_embeddings,
+                entity_embeddings,
+                entity_indices,
+            )
+            if component_assessment is not None:
+                status = component_assessment["status"]
+                strength = component_assessment["reason"]
+                points = component_assessment["score"]
+                best_similarity = component_assessment["confidence"]
+                if component_assessment["cv_evidence"]:
+                    best_evidence = {
+                        "text": component_assessment["cv_evidence"],
+                        "quote": component_assessment["cv_evidence"],
+                        "evidence_type": "component_evidence_summary",
+                    }
+
             closest_idx = max(
                 candidate_indices,
                 key=lambda index: float(best_similarity_per_evidence[index].item()),
@@ -1776,6 +2179,24 @@ def calculate_hybrid_match_score(job_description: str, cv_text: str) -> dict:
                 "Relevant evidence appears across separate CV excerpts. These passages are combined "
                 "for review but capped at Partial Match because they may refer to different roles or projects."
             )
+        elif strength == "component_coverage_partial":
+            note = (
+                f"{component_assessment['component_coverage_count']} of "
+                f"{component_assessment['component_count']} components have supporting evidence. "
+                "The criterion receives proportional points rather than treating every Partial Match equally."
+            )
+        elif strength == "all_requirement_components_supported":
+            note = "Every independently assessed component has direct supporting evidence."
+        elif strength == "computed_professional_software_experience_below_minimum":
+            note = (
+                "Professional software-development months were calculated from dated software-role entries "
+                "in the CV. The documented duration is below the job's stated minimum."
+            )
+        elif strength == "computed_professional_software_experience_meets_minimum":
+            note = (
+                "Professional software-development months were calculated from dated software-role entries "
+                "in the CV and meet the job's stated minimum."
+            )
         elif status == "Partial Match":
             note = "The CV supports part of this criterion, but does not establish the full requested depth or responsibility."
         else:
@@ -1808,6 +2229,18 @@ def calculate_hybrid_match_score(job_description: str, cv_text: str) -> dict:
             "closest_evidence": closest_payload,
             "evidence_note": note,
             "alternative_evidence": alternatives,
+            "component_evidence": (
+                component_assessment["components"]
+                if component_assessment is not None else []
+            ),
+            "component_coverage_count": (
+                component_assessment["component_coverage_count"]
+                if component_assessment is not None else None
+            ),
+            "component_count": (
+                component_assessment["component_count"]
+                if component_assessment is not None else None
+            ),
         })
 
     # Preserve the Ollama-compatible 0–80 weighted points for comparison,
