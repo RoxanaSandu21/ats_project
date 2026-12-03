@@ -194,6 +194,18 @@ class ComponentScoringTests(unittest.TestCase):
 
 
 class MinimumExperienceExtractionTests(unittest.TestCase):
+    def test_minimum_software_experience_keeps_preferred_priority(self):
+        job_description = (
+            "Minimum of 3+ years of professional software development "
+            "experience is strongly recommended."
+        )
+        with patch("services.nlp_service.split_into_sentences", return_value=[]):
+            with patch("services.nlp_service._unique_entities", return_value=[]):
+                criteria, _ = extract_job_criteria(job_description)
+
+        self.assertEqual(len(criteria), 1)
+        self.assertEqual(criteria[0]["priority"], "preferred")
+
     def test_minimum_software_experience_requirement_survives_entity_extraction_failure(self):
         job_description = (
             "Minimum of 3+ years of professional software development "
