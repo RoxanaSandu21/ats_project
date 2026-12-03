@@ -8,6 +8,7 @@ if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
 from services.nlp_service import (
+    _aggregate_relevant_evidence,
     _assess_evidence,
     _explicit_technical_entity_matches,
     extract_cv_evidence,
@@ -426,6 +427,79 @@ class JavaTechnicalEntityScoringTests(unittest.TestCase):
         }
 
         status, reason, points = _assess_evidence(requirement, evidence, 0.90)
+
+        self.assertEqual(status, "Partial Match")
+        self.assertEqual(reason, "contextual_transferable_evidence")
+        self.assertEqual(points, 50.0)
+
+
+    def test_separate_relevant_cv_passages_are_combined_as_partial_only_context(self):
+        evidence = [
+            {
+                "quote": "Used Git for source control.",
+                "text": "Used Git for source control.",
+                "evidence_type": "action_statement",
+                "entities": [{"text": "Git", "type": "tool"}],
+            },
+            {
+                "quote": "Tracked work items and defects in JIRA.",
+                "text": "Tracked work items and defects in JIRA.",
+                "evidence_type": "action_statement",
+                "entities": [{"text": "JIRA", "type": "tool"}],
+            },
+            {
+                "quote": "Configured Jenkins pipelines for test execution.",
+                "text": "Configured Jenkins pipelines for test execution.",
+                "evidence_type": "action_statement",
+                "entities": [{"text": "Jenkins", "type": "tool"}],
+            },
+        ]
+
+        combined, similarity = _aggregate_relevant_evidence(evidence, [0.72, 0.68, 0.61])
+
+        self.assertIsNotNone(combined)
+        self.assertEqual(combined["evidence_type"], "context_window")
+        self.assertEqual(combined["combined_passages"], 3)
+        self.assertIn("Git", combined["quote"])
+        self.assertIn("JIRA", combined["quote"])
+        self.assertIn("Jenkins", combined["quote"])
+        self.assertEqual(similarity, 0.72)
+
+    def test_aggregate_requires_at_least_two_relevant_passages(self):
+        evidence = [{
+            "quote": "Built REST APIs using Java.",
+            "text": "Built REST APIs using Java.",
+            "evidence_type": "action_statement",
+            "entities": [],
+        }]
+
+        combined, similarity = _aggregate_relevant_evidence(evidence, [0.90])
+
+        self.assertIsNone(combined)
+        self.assertEqual(similarity, 0.0)
+
+    def test_team_project_supports_partial_cross_functional_collaboration(self):
+        requirement = {
+            "requirement": (
+                "Collaborate closely with Product Management, QA, DevOps, and other engineering teams."
+            ),
+            "category": "soft skill",
+            "criterion_type": "responsibility",
+            "entities": [],
+        }
+        evidence = {
+            "quote": (
+                "Worked in a small team on level design and interactive logic, "
+                "coordinating shared tasks and regular feedback."
+            ),
+            "text": (
+                "Worked in a small team on level design and interactive logic, "
+                "coordinating shared tasks and regular feedback."
+            ),
+            "evidence_type": "action_statement",
+        }
+
+        status, reason, points = _assess_evidence(requirement, evidence, 0.58)
 
         self.assertEqual(status, "Partial Match")
         self.assertEqual(reason, "contextual_transferable_evidence")
