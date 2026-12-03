@@ -1074,7 +1074,7 @@ GENERIC_TECHNICAL_ENTITY_NAMES = {
 
 def _normalize_technical_entity(value: str) -> str:
     """Normalize punctuation, versions, common plurals, and REST/RESTful variants."""
-    value = re.sub(r"\s+v?\d+(?:\.\d+)*$", "", value.casefold().strip())
+    value = re.sub(r"\s+v?\d+(?:[./]\d+)*$", "", value.casefold().strip())
     tokens = re.findall(r"[a-z0-9]+(?:[+#]+)?", value)
     normalized = []
     for token in tokens:

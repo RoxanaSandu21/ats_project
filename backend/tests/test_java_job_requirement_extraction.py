@@ -169,6 +169,7 @@ class JavaJobRequirementExtractionTests(unittest.TestCase):
         self.assertEqual(_normalize_technical_entity("REST APIs"), "restapi")
         self.assertEqual(_normalize_technical_entity("RESTful API"), "restapi")
         self.assertEqual(_normalize_technical_entity("RESTful APIs"), "restapi")
+        self.assertEqual(_normalize_technical_entity("Java 17/21"), "java")
         self.assertNotEqual(_normalize_technical_entity("Java"), _normalize_technical_entity("JavaScript"))
 
     def test_existing_employer_benefits_remain_excluded(self):
