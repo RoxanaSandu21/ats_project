@@ -924,7 +924,8 @@ def _extract_professional_software_experience(cv_text: str, today: date = None) 
         # Bind each date range to the nearest preceding role title. Stop at
         # the previous date range so a nearby earlier Software Developer title
         # cannot cause a subsequent Service Desk/Sales role to be counted.
-        role_match = _SOFTWARE_ROLE_PATTERN.search(section_lines[line_index])
+        role_line = section_lines[line_index]
+        role_match = _SOFTWARE_ROLE_PATTERN.search(role_line)
         if not role_match:
             lower_bound = max(0, line_index - 3)
             for previous_index in range(line_index - 1, lower_bound - 1, -1):
@@ -933,8 +934,13 @@ def _extract_professional_software_experience(cv_text: str, today: date = None) 
                     break
                 role_match = _SOFTWARE_ROLE_PATTERN.search(previous_line)
                 if role_match:
+                    role_line = previous_line
                     break
         if not role_match:
+            continue
+        # Internships are relevant practical exposure but are not counted as
+        # regular professional experience for a stated professional-years minimum.
+        if re.search(r"\b(intern|internship|trainee)\b", role_line, re.IGNORECASE):
             continue
 
         start_index = _month_year_index(match.group("start"), today)
