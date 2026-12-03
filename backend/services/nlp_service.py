@@ -1845,12 +1845,21 @@ def _assess_requirement_components(
         component_requirement["source_statements"] = [component_text]
         component_requirement["source_details"] = []
         component_requirement["group_key"] = "standalone:component"
-        component_requirement["entities"] = [
-            entity for entity in requirement.get("entities", [])
-            if _normalize_technical_entity(entity.get("text", ""))
-            and _normalize_technical_entity(entity.get("text", ""))
-            in _normalize_technical_entity(component_text)
-        ]
+        component_tokens = set(re.findall(r"[a-z0-9]+", component_text.casefold()))
+        component_requirement["entities"] = []
+        for entity in requirement.get("entities", []):
+            entity_tokens = set(
+                re.findall(r"[a-z0-9]+", (entity.get("text") or "").casefold())
+            )
+            if not entity_tokens:
+                continue
+            overlap = len(entity_tokens & component_tokens) / len(entity_tokens)
+            # Retain exact entities and allow a component phrase such as
+            # "Spring-based development" to carry the "Spring Boot" entity.
+            if entity_tokens.issubset(component_tokens) or (
+                len(entity_tokens) > 1 and overlap >= 0.5
+            ):
+                component_requirement["entities"].append(entity)
 
         best = {
             "status": "Missing",
