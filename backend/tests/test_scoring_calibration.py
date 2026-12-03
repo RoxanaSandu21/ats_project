@@ -12,6 +12,7 @@ from services.nlp_service import (
     _assess_evidence,
     _combine_component_assessments,
     _extract_professional_software_experience,
+    _assess_requirement_components,
     _split_requirement_components,
     extract_job_criteria,
 )
@@ -88,6 +89,82 @@ class ComponentScoringTests(unittest.TestCase):
                 "Willingness to learn new technologies and business domains."
             ),
             [],
+        )
+
+    def test_jane_style_java_spring_action_is_full_when_both_are_present(self):
+        import torch
+
+        class FixedEmbeddingModel:
+            def encode(self, texts, **kwargs):
+                return torch.ones((len(texts), 4), dtype=torch.float32)
+
+        requirement = {
+            "requirement": "Strong experience with Java and Spring-based application development.",
+            "group_key": "standalone:java spring development",
+            "entities": [
+                {"text": "Java", "type": "language"},
+                {"text": "Spring Boot", "type": "software"},
+            ],
+        }
+        evidence = [{
+            "quote": "Designed and developed backend services using Java 17 and Spring Boot.",
+            "text": "Designed and developed backend services using Java 17 and Spring Boot.",
+            "evidence_type": "action_statement",
+            "entities": [],
+        }]
+
+        with patch("services.nlp_service.embedding_model", FixedEmbeddingModel()):
+            result = _assess_requirement_components(
+                requirement,
+                evidence,
+                torch.ones((1, 4), dtype=torch.float32),
+            )
+
+        self.assertIsNotNone(result)
+        self.assertEqual(result["status"], "Full Match")
+        self.assertEqual(result["reason"], "all_requirement_components_supported")
+        self.assertEqual(result["score"], 80.0)
+        self.assertEqual(
+            [item["status"] for item in result["components"]],
+            ["Full Match", "Full Match"],
+        )
+
+    def test_docker_without_kubernetes_is_partial_not_full(self):
+        import torch
+
+        class FixedEmbeddingModel:
+            def encode(self, texts, **kwargs):
+                return torch.ones((len(texts), 4), dtype=torch.float32)
+
+        requirement = {
+            "requirement": "Experience with containerized environments such as Docker and Kubernetes.",
+            "group_key": "standalone:containerized environments",
+            "entities": [
+                {"text": "Docker", "type": "software"},
+                {"text": "Kubernetes", "type": "software"},
+            ],
+        }
+        evidence = [{
+            "quote": "Built and deployed a containerized service using Docker.",
+            "text": "Built and deployed a containerized service using Docker.",
+            "evidence_type": "action_statement",
+            "entities": [],
+        }]
+
+        with patch("services.nlp_service.embedding_model", FixedEmbeddingModel()):
+            result = _assess_requirement_components(
+                requirement,
+                evidence,
+                torch.ones((1, 4), dtype=torch.float32),
+            )
+
+        self.assertIsNotNone(result)
+        self.assertEqual(result["status"], "Partial Match")
+        self.assertEqual(result["reason"], "component_coverage_partial")
+        self.assertEqual(result["score"], 40.0)
+        self.assertEqual(
+            [item["status"] for item in result["components"]],
+            ["Full Match", "Missing"],
         )
 
     def test_component_points_reflect_coverage_instead_of_fixed_partial_points(self):
