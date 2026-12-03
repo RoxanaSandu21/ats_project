@@ -348,5 +348,38 @@ class JavaJobRequirementExtractionTests(unittest.TestCase):
         self.assertEqual(reason, "direct_source_grounded_task_evidence")
         self.assertEqual(points, 80.0)
 
+
+    def test_completed_bachelor_date_is_not_confused_with_current_masters_date(self):
+        requirement = {
+            "requirement": (
+                "Bachelor's degree in Computer Science, Engineering, Mathematics, or a related field."
+            ),
+            "category": "qualification",
+            "criterion_type": "qualification",
+            "priority": "preferred",
+            "group_key": "standalone:bachelor degree",
+            "entities": [],
+        }
+        evidence = {
+            "label": "CV context excerpt",
+            "quote": (
+                "Master's in Software Development and Business Information Systems, FEAA, "
+                "October 2025 – Present\\n"
+                "Faculty of Computer Science Iasi, UAIC, October 2021 – July 2025"
+            ),
+            "text": (
+                "Master's in Software Development and Business Information Systems, FEAA, "
+                "October 2025 – Present\\n"
+                "Faculty of Computer Science Iasi, UAIC, October 2021 – July 2025"
+            ),
+            "evidence_type": "experience_context",
+        }
+
+        status, reason, points = _assess_evidence(requirement, evidence, 0.80)
+
+        self.assertEqual(status, "Partial Match")
+        self.assertEqual(reason, "contextual_transferable_evidence")
+        self.assertEqual(points, 50.0)
+
 if __name__ == "__main__":
     unittest.main()
