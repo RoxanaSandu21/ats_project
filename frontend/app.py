@@ -164,7 +164,10 @@ def show_evaluation_details(bias_report, weighted_score=None, ollama_score=None)
     excluded = details.get("excluded_job_information", [])
     if excluded:
         with st.expander("🚫 Excluded job-post information (not scored)"):
-            st.caption("These statements describe employer-provided benefits or compensation, not candidate qualifications or responsibilities.")
+            st.caption(
+                "Each entry is excluded for the reason shown. These may be section headings, general role summaries, "
+                "posting context, or employer-provided benefits and compensation rather than independently assessable criteria."
+            )
             st.dataframe(pd.DataFrame(excluded), use_container_width=True, hide_index=True)
 
     cv_evidence = details.get("cv_evidence", [])
