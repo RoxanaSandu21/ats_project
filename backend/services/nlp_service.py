@@ -347,8 +347,7 @@ def _requirement_group_key(requirement: dict) -> str:
     if re.search(r"\b(mailbox|ola|slas?|service level agreement)\b", text):
         return "service_level_monitoring"
 
-    # Explicit incident/request logging stays with service-desk incident work,    # even when the logged request happens to concern a video conference.    if (
-        re.search(r"\b(record|recording|log|logging|tracking|track)\b", text)
+    # Explicit incident/request logging stays with service-desk incident work,    # even when the logged request happens to concern a video conference.    if (        re.search(r"\b(record|recording|log|logging|tracking|track)\b", text)
         and re.search(r"\b(incidents?|service requests?|tickets?|requests?)\b", text)
     ):
         return "incident_and_troubleshooting"
@@ -697,8 +696,7 @@ def extract_cv_evidence(cv_text: str) -> List[dict]:
 
         # The chosen English writing sample often duplicates a sentence/context        # window already added above. Merge its language marker instead of
         # dropping it during deduplication.        existing = by_normalized_text.get(normalized)
-        if existing is not None:
-            if evidence_type == "language_context":
+        if existing is not None:            if evidence_type == "language_context":
                 existing["is_english_writing_sample"] = True
                 existing["language_context_label"] = "English-language resume excerpt"
             continue
@@ -1047,8 +1045,7 @@ def _evidence_support_level(requirement_text: str, evidence: dict) -> str:
                 re.IGNORECASE,
             )        )
         if service_level_mention and service_level_activity:
-            return "direct"
-        if service_level_mention and evidence.get("evidence_type") in (
+            return "direct"        if service_level_mention and evidence.get("evidence_type") in (
             "skills_list", "experience_context", "context_window"
         ):
             return "contextual"
@@ -1397,8 +1394,7 @@ def _assess_evidence(
     group_key = requirement.get("group_key")    is_standalone_requirement = not group_key or group_key.startswith("standalone:")
     if is_standalone_requirement:
         matched_technical, required_technical = _explicit_technical_entity_matches(
-            requirement, evidence
-        )
+            requirement, evidence        )
     else:
         matched_technical, required_technical = [], []
 
@@ -1517,7 +1513,7 @@ def _aggregate_relevant_evidence(
     if len(selected) < 2:
         return None, 0.0
 
-    combined_text = "\\n[Separate CV excerpt]\\n".join(
+    combined_text = "\n[Separate CV excerpt]\n".join(
         item.get("quote") or item.get("text") or ""
         for item, _ in selected
     )
@@ -1747,8 +1743,7 @@ def calculate_hybrid_match_score(job_description: str, cv_text: str) -> dict:
         closest_payload = None
         if closest_evidence is not None:
             closest_idx = max(
-                candidate_indices,
-                key=lambda index: float(best_similarity_per_evidence[index].item()),            )
+                candidate_indices,                key=lambda index: float(best_similarity_per_evidence[index].item()),            )
             closest_payload = {
                 "text": closest_evidence["text"],
                 "evidence_type": closest_evidence.get("evidence_type", "context"),
