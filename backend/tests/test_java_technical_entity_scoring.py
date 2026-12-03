@@ -214,7 +214,7 @@ class JavaTechnicalEntityScoringTests(unittest.TestCase):
         status, reason, points = _assess_evidence(requirement, evidence, 0.928)
 
         self.assertEqual(status, "Full Match")
-        self.assertEqual(reason, "lexical_overlap_in_action_evidence")
+        self.assertEqual(reason, "direct_source_grounded_task_evidence")
         self.assertEqual(points, 80.0)
 
     def test_code_quality_action_with_synonymous_verb_can_be_full(self):
