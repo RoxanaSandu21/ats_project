@@ -347,8 +347,7 @@ def _requirement_group_key(requirement: dict) -> str:
     if re.search(r"\b(mailbox|ola|slas?|service level agreement)\b", text):
         return "service_level_monitoring"
 
-    # Explicit incident/request logging stays with service-desk incident work,    # even when the logged request happens to concern a video conference.
-    if (
+    # Explicit incident/request logging stays with service-desk incident work,    # even when the logged request happens to concern a video conference.    if (
         re.search(r"\b(record|recording|log|logging|tracking|track)\b", text)
         and re.search(r"\b(incidents?|service requests?|tickets?|requests?)\b", text)
     ):
@@ -697,8 +696,7 @@ def extract_cv_evidence(cv_text: str) -> List[dict]:
             continue
 
         # The chosen English writing sample often duplicates a sentence/context        # window already added above. Merge its language marker instead of
-        # dropping it during deduplication.
-        existing = by_normalized_text.get(normalized)
+        # dropping it during deduplication.        existing = by_normalized_text.get(normalized)
         if existing is not None:
             if evidence_type == "language_context":
                 existing["is_english_writing_sample"] = True
@@ -1047,8 +1045,7 @@ def _evidence_support_level(requirement_text: str, evidence: dict) -> str:
                 rf"(?:{service_level_action})[^.!?;]{{0,60}}(?:{service_level_object})|"
                 rf"(?:{service_level_object})[^.!?;]{{0,60}}(?:{service_level_action})",                text,
                 re.IGNORECASE,
-            )
-        )
+            )        )
         if service_level_mention and service_level_activity:
             return "direct"
         if service_level_mention and evidence.get("evidence_type") in (
@@ -1397,8 +1394,7 @@ def _assess_evidence(
     # Exact named-technology matching is for individual requirements only.    # Grouped capabilities (notably ID 11's troubleshooting/incident criterion)
     # combine different duties and tool references; treating every extracted
     # entity in that group as a required technology creates false evidence.
-    group_key = requirement.get("group_key")
-    is_standalone_requirement = not group_key or group_key.startswith("standalone:")
+    group_key = requirement.get("group_key")    is_standalone_requirement = not group_key or group_key.startswith("standalone:")
     if is_standalone_requirement:
         matched_technical, required_technical = _explicit_technical_entity_matches(
             requirement, evidence
@@ -1510,7 +1506,7 @@ def _aggregate_relevant_evidence(
     for index, score in ranked:
         item = evidence[index]
         quote = item.get("quote") or item.get("text") or ""
-        normalized = re.sub(r"\\s+", " ", quote.casefold()).strip()
+        normalized = re.sub(r"\s+", " ", quote.casefold()).strip()
         if not normalized or normalized in seen:
             continue
         seen.add(normalized)
@@ -1738,6 +1734,11 @@ def calculate_hybrid_match_score(job_description: str, cv_text: str) -> dict:
             )
         elif strength == "explicit_english_level_but_modes_not_both_proven":
             note = "The CV states an English level, but does not separately establish both spoken and written proficiency."
+        elif strength == "combined_passages_partial_only":
+            note = (
+                "Relevant evidence appears across separate CV excerpts. These passages are combined "
+                "for review but capped at Partial Match because they may refer to different roles or projects."
+            )
         elif status == "Partial Match":
             note = "The CV supports part of this criterion, but does not establish the full requested depth or responsibility."
         else:
@@ -1747,8 +1748,7 @@ def calculate_hybrid_match_score(job_description: str, cv_text: str) -> dict:
         if closest_evidence is not None:
             closest_idx = max(
                 candidate_indices,
-                key=lambda index: float(best_similarity_per_evidence[index].item()),
-            )
+                key=lambda index: float(best_similarity_per_evidence[index].item()),            )
             closest_payload = {
                 "text": closest_evidence["text"],
                 "evidence_type": closest_evidence.get("evidence_type", "context"),
