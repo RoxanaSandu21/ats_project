@@ -506,6 +506,45 @@ def extract_job_criteria(job_description: str) -> Tuple[List[dict], List[dict]]:
             "entities": [{"text": entity["text"], "type": entity["type"]} for entity in entities],
             "source_text": sentence
         })
+    # Preserve explicit minimum-experience criteria even when GLiNER fails to
+    # return an entity for the duration phrase. This is a deterministic criterion
+    # extraction rule, not a candidate-skill vocabulary.
+    for match in _MINIMUM_YEARS_PATTERN.finditer(job_description):
+        start = max(
+            job_description.rfind(".", 0, match.start()),
+            job_description.rfind(";", 0, match.start()),
+            job_description.rfind("\n", 0, match.start()),
+        ) + 1
+        endings = [
+            position for position in (
+                job_description.find(".", match.end()),
+                job_description.find(";", match.end()),
+                job_description.find("\n", match.end()),
+            )
+            if position >= 0
+        ]
+        end = min(endings) if endings else len(job_description)
+        statement = re.sub(r"\s+", " ", job_description[start:end]).strip(" .;:-")
+        if not _is_professional_software_experience_requirement(statement):
+            continue
+        normalized_statement = statement.casefold()
+        if any(
+            normalized_statement in (item.get("requirement", "").casefold())
+            or item.get("requirement", "").casefold() in normalized_statement
+            for item in requirements
+        ):
+            continue
+        category = "qualification"
+        requirements.append({
+            "requirement": statement,
+            "category": category,
+            "criterion_type": "qualification",
+            "priority": "required",
+            "priority_source": "explicit minimum years requirement",
+            "entities": _unique_entities(statement),
+            "source_text": statement,
+        })
+
     return _group_job_requirements(requirements), excluded
 
 
@@ -1692,25 +1731,31 @@ def _assess_evidence(
 
 
 def _split_requirement_components(requirement_text: str) -> List[str]:
-    """Split list-like criteria into independently assessable requirement components.
+    """Split only compact, list-like criteria into independently assessable parts.
 
-    This is syntax-driven rather than a hardcoded technology vocabulary. It is
-    intentionally disabled for degree, language, and minimum-years criteria,
-    which have dedicated evidence rules.
+    Long responsibilities and full prose sentences are deliberately left intact.
+    Component scoring is reserved for short enumerations of separate capabilities
+    or named technologies; it must not turn every clause in a job-ad sentence into
+    a new requirement.
     """
-    text = re.sub(r"\s+", " ", (requirement_text or "")).strip(" .;:")
+    original = (requirement_text or "").strip()
+    text = re.sub(r"\s+", " ", original).strip(" .;:")
     lowered = text.casefold()
     if (
         not text
+        or len(text) > 140
+        or len(text.split()) > 18
         or re.search(r"\b(?:degree|bachelor|language proficiency|english)\b", lowered)
         or _minimum_experience_years(text) is not None
+        or re.match(r"^(?:ability|willingness|capacity|focus)\b", lowered)
     ):
         return []
 
     text = re.sub(
         r"^(?:(?:minimum|at least|strong|solid|proven|demonstrated)\s+)*"
-        r"(?:(?:professional\s+)?experience\s+(?:with|in|using|of)\s+|"
-        r"(?:knowledge|familiarity)\s+(?:of|with|in)\s+)",
+        r"(?:(?:professional\s+)?experience\s+(?:working\s+with|building|consuming|"
+        r"with|in|using|of)\s+|"
+        r"(?:knowledge|understanding|familiarity)\s+(?:of|with|in)\s+)",
         "",
         text,
         flags=re.IGNORECASE,
@@ -1720,7 +1765,7 @@ def _split_requirement_components(requirement_text: str) -> List[str]:
     for part in parts:
         part = re.sub(r"^(?:and|or|both|either)\s+", "", part, flags=re.IGNORECASE)
         part = re.sub(
-            r"^(?:(?:professional\s+)?experience\s+(?:with|in|using|of)\s+)",
+            r"^(?:(?:professional\s+)?experience\s+(?:working\s+with|with|in|using|of)\s+)",
             "",
             part,
             flags=re.IGNORECASE,
@@ -1728,16 +1773,20 @@ def _split_requirement_components(requirement_text: str) -> List[str]:
         part = part.strip(" .;:-")
         if not part:
             continue
+        tokens = part.split()
+        if len(tokens) > 7:
+            return []
+        # Reject verb-led/action clauses. Such text describes one responsibility,
+        # not a list of independent requirements.
+        if _ACTION_CUE_PATTERN.search(part):
+            return []
         if re.fullmatch(r"(?:a|an|the|of|with|for|to|and|or|other)", part, re.IGNORECASE):
             continue
         cleaned.append(part)
 
-    # A single conjunction in ordinary prose is not enough to create a compound
-    # criterion. Require at least two meaningful fragments and keep lists bounded.
-    if 2 <= len(cleaned) <= 6:
+    if 2 <= len(cleaned) <= 5:
         return cleaned
     return []
-
 
 def _combine_component_assessments(components: List[dict]):
     """Combine component statuses without allowing one supported part to satisfy all."""
@@ -1764,16 +1813,10 @@ def _assess_requirement_components(
     """Assess compound/grouped requirements one component at a time."""
     group_key = requirement.get("group_key")
     source_details = requirement.get("source_details") or []
-    if group_key and not group_key.startswith("standalone:") and len(source_details) > 1:
-        component_texts = [
-            (item.get("requirement") or item.get("source_text") or "").strip()
-            for item in source_details
-        ]
-        component_texts = [item for item in component_texts if item]
-    elif not group_key or group_key.startswith("standalone:"):
-        component_texts = _split_requirement_components(requirement.get("requirement", ""))
-    else:
+    if group_key and not group_key.startswith("standalone:"):
         component_texts = []
+    else:
+        component_texts = _split_requirement_components(requirement.get("requirement", ""))
 
     if len(component_texts) < 2:
         return None
