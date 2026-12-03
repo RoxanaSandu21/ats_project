@@ -818,14 +818,29 @@ def _education_completion_status(text: str, anchor_start: int, anchor_end: int):
         if match.end() >= context_start and match.start() <= context_end
     ]
     if ranges:
-        nearest = min(
-            ranges,
-            key=lambda match: min(
-                abs(anchor_start - match.end()),
-                abs(match.start() - anchor_end),
-            ),
-        )
-        if nearest.group("end").casefold() in {"present", "current", "ongoing"}:
+        # Prefer the date range following this education entry. A preceding
+        # range may belong to a different programme listed immediately above.
+        following = [
+            match for match in ranges
+            if anchor_end <= match.start() <= anchor_end + 180
+        ]
+        preceding = [
+            match for match in ranges
+            if anchor_start - 180 <= match.end() <= anchor_start
+        ]
+        if following:
+            associated = min(following, key=lambda match: match.start() - anchor_end)
+        elif preceding:
+            associated = max(preceding, key=lambda match: match.end())
+        else:
+            associated = min(
+                ranges,
+                key=lambda match: min(
+                    abs(anchor_start - match.end()),
+                    abs(match.start() - anchor_end),
+                ),
+            )
+        if associated.group("end").casefold() in {"present", "current", "ongoing"}:
             return False
         return True
 
@@ -883,6 +898,25 @@ def _evidence_support_level(requirement_text: str, evidence: dict) -> str:
 
     def has(patterns) -> bool:
         return any(re.search(pattern, text, re.IGNORECASE) for pattern in patterns)
+
+    if re.search(r"\b(collaborat\w*|teamwork|cross[- ]functional)\b", requirement):
+        team_action = has((
+            r"\b(collaborat(?:e|es|ed|ing)|teamwork|worked in a team|team-based|"
+            r"shared tasks|regular feedback|jointly worked)\b",
+        ))
+        if team_action:
+            named_groups = [
+                group for group in (
+                    "product management", "qa", "devops", "engineering teams"
+                )
+                if re.search(rf"\b{re.escape(group)}\b", requirement)
+            ]
+            if named_groups and all(
+                re.search(rf"\b{re.escape(group)}\b", quote)
+                for group in named_groups
+            ):
+                return "direct"
+            return "contextual"
 
     # A degree is a factual qualification, not an action statement. It can be
     # established by an education entry even when CV extraction classifies the
@@ -1484,6 +1518,63 @@ def _calculate_weighted_match_score(requirement_details: List[dict]) -> float:
         total_weight += weight
     return round(weighted_total / total_weight, 2) if total_weight else 0.0
 
+
+def _aggregate_relevant_evidence(
+    evidence: List[dict],
+    similarities: List[float],
+    min_similarity: float = 0.30,
+    max_passages: int = 4,
+):
+    """Combine relevant CV excerpts as partial-only supporting context."""
+    ranked = sorted(
+        (
+            (index, float(score))
+            for index, score in enumerate(similarities)
+            if score >= min_similarity
+            and evidence[index].get("evidence_type") != "heading_or_title"
+        ),
+        key=lambda item: item[1],
+        reverse=True,
+    )
+    selected = []
+    seen = set()
+    for index, score in ranked:
+        item = evidence[index]
+        quote = item.get("quote") or item.get("text") or ""
+        normalized = re.sub(r"\s+", " ", quote.casefold()).strip()
+        if not normalized or normalized in seen:
+            continue
+        seen.add(normalized)
+        selected.append((item, score))
+        if len(selected) >= max_passages:
+            break
+
+    if len(selected) < 2:
+        return None, 0.0
+
+    combined_text = "\n[Separate CV excerpt]\n".join(
+        item.get("quote") or item.get("text") or ""
+        for item, _ in selected
+    )
+    combined_entities = []
+    seen_entities = set()
+    for item, _ in selected:
+        for entity in item.get("entities", []):
+            key = ((entity.get("text") or "").casefold(), (entity.get("type") or "").casefold())
+            if key[0] and key not in seen_entities:
+                seen_entities.add(key)
+                combined_entities.append(entity)
+
+    return ({
+        "label": "Combined relevant CV excerpts",
+        "quote": combined_text,
+        "text": combined_text,
+        "evidence_type": "context_window",
+        "entities": combined_entities,
+        "combined_passages": len(selected),
+    }, max(score for _, score in selected))
+
+
 def calculate_hybrid_match_score(job_description: str, cv_text: str) -> dict:
     """Group related job duties, retrieve CV evidence, and score with Ollama-compatible weights."""
     if not cv_text or not cv_text.strip():
@@ -1613,6 +1704,25 @@ def calculate_hybrid_match_score(job_description: str, cv_text: str) -> dict:
             best_evidence = evidence[best_idx]
             status, strength, points = assessed[best_idx]
 
+            combined_evidence, combined_similarity = _aggregate_relevant_evidence(
+                evidence,
+                [float(value.item()) for value in best_similarity_per_evidence],
+            )
+            if combined_evidence is not None and status != "Full Match":
+                combined_status, combined_reason, combined_points = _assess_evidence(
+                    grouped_assessment_requirement,
+                    combined_evidence,
+                    combined_similarity,
+                    entity_embeddings,
+                    entity_indices,
+                )
+                if combined_status != "Missing":
+                    status = "Partial Match"
+                    strength = "combined_passages_partial_only"
+                    points = 50.0
+                    best_evidence = combined_evidence
+                    best_similarity = combined_similarity
+
             closest_idx = max(
                 candidate_indices,
                 key=lambda index: float(best_similarity_per_evidence[index].item()),
@@ -1652,6 +1762,11 @@ def calculate_hybrid_match_score(job_description: str, cv_text: str) -> dict:
             )
         elif strength == "explicit_english_level_but_modes_not_both_proven":
             note = "The CV states an English level, but does not separately establish both spoken and written proficiency."
+        elif strength == "combined_passages_partial_only":
+            note = (
+                "Relevant evidence appears across separate CV excerpts. These passages are combined "
+                "for review but capped at Partial Match because they may refer to different roles or projects."
+            )
         elif status == "Partial Match":
             note = "The CV supports part of this criterion, but does not establish the full requested depth or responsibility."
         else:
