@@ -8,18 +8,32 @@ st.set_page_config(page_title="ATS AI Evaluation", page_icon="📊", layout="wid
 st.title("📄 AI-Powered ATS & Algorithmic Fairness Analysis")
 st.write("Master's Project — GLiNER extraction, contextual semantic retrieval, and explainable CV-job evaluation.")
 
-menu = st.sidebar.selectbox("Navigation", ["Manage Jobs", "Evaluate Candidates"])
+def set_navigation(page):
+    st.session_state["navigation"] = page
 
 
-def show_evaluation_details(bias_report, weighted_score=None, ollama_score=None):
+if "navigation" not in st.session_state:
+    st.session_state["navigation"] = "Manage Jobs"
+
+st.sidebar.markdown("### Navigation")
+for page in ["Manage Jobs", "Evaluate Candidates"]:
+    st.sidebar.button(
+        page,
+        key=f"navigate_{page.lower().replace(' ', '_')}",
+        use_container_width=True,
+        type="primary" if st.session_state["navigation"] == page else "secondary",
+        on_click=set_navigation,
+        args=(page,),
+    )
+
+menu = st.session_state["navigation"]
+
+
+def show_evaluation_details(bias_report, weighted_score=None):
     details = (bias_report or {}).get("match_details", {})
     st.markdown("#### 📊 Evaluation overview")
     if weighted_score is not None:
         st.metric("Normalized weighted compatibility", f"{weighted_score:.2f}%")
-    raw_score = details.get("ollama_compatible_score", ollama_score)
-    if raw_score is not None:
-        st.caption(f"Ollama-compatible weighted points: {raw_score:.2f} / 80")
-
     results = details.get("match_results", [])
     if results:
         criteria_count = len(results)
@@ -31,7 +45,6 @@ def show_evaluation_details(bias_report, weighted_score=None, ollama_score=None)
         criteria_count = details.get("requirements_count", 0)
         evidence_count = details.get("evidence_covered_count", 0)
 
-    source_count = details.get("source_statement_count", 0)
     cols = st.columns(4)
     cols[0].metric(
         "Evidence coverage",
@@ -55,21 +68,6 @@ def show_evaluation_details(bias_report, weighted_score=None, ollama_score=None)
         "Required-only compatibility",
         f"{required_score:.2f}%" if required_score is not None else "N/A"
     )
-
-    st.caption(
-        "Normalized compatibility = weighted points ÷ 80 × 100. Full Match = 80; "
-        "ordinary Partial Match = 50; one-mode English evidence = 60; compound criteria "
-        "receive proportional points based on supported components; minimum-experience "
-        "criteria below the threshold receive proportionate duration points; Missing = 0. "
-        "Required criteria weigh 3.0, preferred/unspecified 1.5, and nice-to-have 1.0. "
-        "A normalized 100% means every criterion received the maximum 80 points."
-    )
-    if source_count:
-        st.caption(
-            f"The evaluator consolidated {source_count} original job-post statements "
-            f"into {criteria_count} assessable criteria to avoid counting overlapping duties separately."
-        )
-    st.caption(details.get("explanation", "No evaluation explanation available."))
 
     if results:
         st.markdown("#### 🔍 Requirement-by-requirement evidence")
@@ -185,14 +183,6 @@ def show_evaluation_details(bias_report, weighted_score=None, ollama_score=None)
                 hide_index=True,
             )
 
-    st.markdown("#### ⚖️ Bias-indicator scan (not a fairness audit)")
-    st.json({k: v for k, v in (bias_report or {}).items() if k != "match_details"})
-    st.caption(
-        "This detector searches CV text for photo references and marital/family terms only. "
-        "It does not measure disparate impact, infer protected characteristics, or establish that the "
-        "recruitment process or scoring model is fair. 'Not assessed' means no configured text indicators "
-        "were found; it must not be interpreted as a low-bias or fair outcome."
-    )
 
 
 if menu == "Manage Jobs":
@@ -223,8 +213,45 @@ if menu == "Manage Jobs":
         response = requests.get(f"{API_URL}/jobs/", timeout=15)
         if response.status_code == 200 and response.json():
             for job in response.json():
-                with st.expander(f"🔹 {job['title']} (ID: {job['id']})"):
+                job_id_to_delete = job["id"]
+                with st.expander(f"🔹 {job['title']} (ID: {job_id_to_delete})"):
                     st.write(job["description"])
+                    pending_job = st.session_state.get("confirm_delete_job_id")
+                    if pending_job == job_id_to_delete:
+                        st.warning(
+                            "This permanently deletes the job and its evaluations. "
+                            "Candidate profiles and uploaded CV files will be kept."
+                        )
+                        confirm_col, cancel_col = st.columns(2)
+                        if confirm_col.button(
+                            "Confirm delete job",
+                            key=f"confirm_delete_job_{job_id_to_delete}",
+                            type="primary",
+                        ):
+                            try:
+                                delete_response = requests.delete(
+                                    f"{API_URL}/jobs/{job_id_to_delete}/", timeout=30
+                                )
+                                if delete_response.status_code == 200:
+                                    st.session_state.pop("confirm_delete_job_id", None)
+                                    st.success("Job deleted successfully.")
+                                    st.rerun()
+                                else:
+                                    st.error(f"Could not delete job: {delete_response.text}")
+                            except requests.RequestException as exc:
+                                st.error(f"API connection error: {exc}")
+                        if cancel_col.button(
+                            "Cancel",
+                            key=f"cancel_delete_job_{job_id_to_delete}",
+                        ):
+                            st.session_state.pop("confirm_delete_job_id", None)
+                            st.rerun()
+                    elif st.button(
+                        "🗑️ Delete job",
+                        key=f"delete_job_{job_id_to_delete}",
+                    ):
+                        st.session_state["confirm_delete_job_id"] = job_id_to_delete
+                        st.rerun()
         elif response.status_code == 200:
             st.info("No jobs have been created yet.")
     except requests.RequestException as exc:
@@ -266,10 +293,6 @@ elif menu == "Evaluate Candidates":
                             "Normalized weighted compatibility",
                             f"{data.get('match_score', 0):.2f}%"
                         )
-                        st.caption(
-                            f"Ollama-compatible weighted points: "
-                            f"{data.get('ollama_compatible_score', 0):.2f} / 80"
-                        )
                         evidence_count = summary.get("evidence_covered_count", 0)
                         criteria_count = summary.get("requirements_count", 0)
                         cols = st.columns(4)
@@ -286,11 +309,6 @@ elif menu == "Evaluate Candidates":
                         required_cols[1].metric(
                             "Required-only compatibility",
                             f"{required_score:.2f}%" if required_score is not None else "N/A"
-                        )
-                        st.caption(
-                            f"Grouped {summary.get('source_statement_count', 0)} job-post statements "
-                            f"into {criteria_count} assessable criteria. The normalized percentage "
-                            "uses the Ollama-compatible 0–80 weighted point scale."
                         )
                     else:
                         st.error(f"Evaluation failed: {result.text}")
@@ -317,8 +335,47 @@ elif menu == "Evaluate Candidates":
                         show_evaluation_details(
                             candidate.get("bias_report", {}),
                             candidate.get("match_score"),
-                            candidate.get("ollama_compatible_score"),
                         )
+
+                        candidate_id = candidate.get("candidate_id")
+                        pending_candidate = st.session_state.get("confirm_delete_candidate_id")
+                        if pending_candidate == candidate_id:
+                            st.warning(
+                                "This permanently deletes the candidate profile, uploaded CV, "
+                                "and all evaluations for this candidate across every job."
+                            )
+                            confirm_col, cancel_col = st.columns(2)
+                            if confirm_col.button(
+                                "Confirm delete candidate",
+                                key=f"confirm_delete_candidate_{candidate_id}",
+                                type="primary",
+                            ):
+                                try:
+                                    delete_response = requests.delete(
+                                        f"{API_URL}/candidates/{candidate_id}/", timeout=30
+                                    )
+                                    if delete_response.status_code == 200:
+                                        st.session_state.pop("confirm_delete_candidate_id", None)
+                                        st.success("Candidate and associated evaluations deleted.")
+                                        st.rerun()
+                                    else:
+                                        st.error(
+                                            f"Could not delete candidate: {delete_response.text}"
+                                        )
+                                except requests.RequestException as exc:
+                                    st.error(f"API connection error: {exc}")
+                            if cancel_col.button(
+                                "Cancel",
+                                key=f"cancel_delete_candidate_{candidate_id}",
+                            ):
+                                st.session_state.pop("confirm_delete_candidate_id", None)
+                                st.rerun()
+                        elif st.button(
+                            "🗑️ Delete candidate",
+                            key=f"delete_candidate_{candidate_id}",
+                        ):
+                            st.session_state["confirm_delete_candidate_id"] = candidate_id
+                            st.rerun()
             else:
                 st.info("No candidates have been evaluated for this job yet.")
         except requests.RequestException as exc:

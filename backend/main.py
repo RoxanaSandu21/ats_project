@@ -33,6 +33,51 @@ def get_jobs(db: Session = Depends(get_db)):
     return db.query(models.Job).all()
 
 
+@app.delete("/jobs/{job_id}/")
+def delete_job(job_id: int, db: Session = Depends(get_db)):
+    job = db.query(models.Job).filter(models.Job.id == job_id).first()
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found.")
+
+    # Remove evaluations for this job, but keep candidate records and CV files.
+    db.query(models.Evaluation).filter(
+        models.Evaluation.job_id == job_id
+    ).delete(synchronize_session=False)
+    db.delete(job)
+    db.commit()
+    return {"message": "Job and its evaluations deleted successfully."}
+
+
+@app.delete("/candidates/{candidate_id}/")
+def delete_candidate(candidate_id: int, db: Session = Depends(get_db)):
+    candidate = db.query(models.Candidate).filter(
+        models.Candidate.id == candidate_id
+    ).first()
+    if not candidate:
+        raise HTTPException(status_code=404, detail="Candidate not found.")
+
+    # A candidate can be evaluated against multiple jobs, so remove all of
+    # their evaluations before deleting the shared candidate record.
+    db.query(models.Evaluation).filter(
+        models.Evaluation.candidate_id == candidate_id
+    ).delete(synchronize_session=False)
+    file_path = candidate.file_path
+    db.delete(candidate)
+    db.commit()
+
+    # Only remove files stored in this application's upload directory.
+    if file_path:
+        upload_root = Path(UPLOAD_DIR).resolve()
+        candidate_file = Path(file_path).resolve()
+        if candidate_file.parent == upload_root and candidate_file.is_file():
+            try:
+                candidate_file.unlink()
+            except OSError:
+                pass
+
+    return {"message": "Candidate and all associated evaluations deleted successfully."}
+
+
 @app.post("/jobs/{job_id}/upload-cv/")
 def upload_cv(job_id: int, file: UploadFile = File(...), db: Session = Depends(get_db)):
     job = db.query(models.Job).filter(models.Job.id == job_id).first()
