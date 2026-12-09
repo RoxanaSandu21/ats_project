@@ -30,6 +30,8 @@ EMPLOYER_BENEFIT_CUES = (
 # These describe the posting rather than a candidate capability to be scored.
 JOB_SECTION_HEADING_PATTERN = re.compile(
     r"^(?:qualifications?|experience|responsibilities|requirements|"
+    r"desired qualifications?|preferred qualifications?|minimum qualifications?|"
+    r"required qualifications?|nice[- ]to[- ]have|"
     r"ideal candidate profiles?(?:,\s*talents?)?(?:,\s*and\s*desired qualifications?)?|"
     r"core functions|what you(?:'|’)ll do|what you bring)\s*[:\-–—]?$",
     re.IGNORECASE,
@@ -127,6 +129,34 @@ PRIORITY_WEIGHTS = {
     "nice_to_have": 1.0,
     "unspecified": 1.5,
 }
+
+
+# Headings are often pasted inline ("... skills. Ideal Candidate Profiles, Talents, and
+# Desired Qualifications: Experience with ..."). Put each on its own line so that the
+# section it opens can be tracked and applied to the statements that follow it.
+_INLINE_HEADING_PATTERN = re.compile(
+    r"(?<![A-Za-z])("
+    r"ideal candidate profiles?(?:,\s*talents?)?(?:,\s*and\s*desired qualifications?)?"
+    r"|desired qualifications?|preferred qualifications?|nice[- ]to[- ]have"
+    r"|minimum qualifications?|required qualifications?"
+    r"|(?-i:Experience|Education)"
+    r")\s*:",
+    re.IGNORECASE,
+)
+
+
+def _isolate_job_headings(job_description: str) -> str:
+    return _INLINE_HEADING_PATTERN.sub(lambda m: f"\n\n{m.group(1)}:\n\n", job_description)
+
+
+def _section_for_heading(heading: str):
+    """Map a job-ad heading to 'desired' / 'required'; None = leave the section unchanged."""
+    lowered = heading.casefold().strip(" :-–—")
+    if re.match(r"(ideal candidate|desired|preferred|nice[- ]to[- ]have|bonus)", lowered):
+        return "desired"
+    if re.match(r"(minimum|required|requirements?|qualifications?|responsibilities|core functions)", lowered):
+        return "required"
+    return None
 
 
 def extract_text_from_pdf(pdf_path: str) -> str:
@@ -260,6 +290,13 @@ def _job_exclusion_reason(text: str):
             "High-level role summary; specific responsibilities and qualifications are scored separately "
             "to avoid counting the same work more than once."
         )
+    if re.match(r"^the [\w\s()+#/.-]{3,80}?\s+will contribute to\b", lowered) or re.match(
+        r"^the ideal candidate is\b", lowered
+    ):
+        return (
+            "High-level role summary; the specific responsibilities and qualifications "
+            "are scored separately."
+        )
     if _is_employer_benefit(normalized):
         if re.search(r"\b(compensation|salary|pay range)\b", lowered):
             return "Compensation information; it must not affect candidate compatibility."
@@ -319,13 +356,18 @@ def _criterion_type(text: str, category: str) -> str:
     return "job criterion"
 
 
-def _priority(text: str, criterion_type: str) -> Tuple[str, str]:
+def _priority(text: str, criterion_type: str, section: str = None) -> Tuple[str, str]:
     if NICE_TO_HAVE_PATTERN.search(text):
         return "nice_to_have", "explicit wording"
     if PREFERRED_PATTERN.search(text):
         return "preferred", "explicit wording"
     if REQUIRED_PATTERN.search(text):
         return "required", "explicit wording"
+
+    # A statement listed under a "desired / ideal candidate" heading is not a hard
+    # requirement, even if it uses qualification wording such as "Experience with...".
+    if section == "desired":
+        return "preferred", "listed under a desired-qualifications heading"
 
     # Core imperative duties are treated as expected responsibilities, not
     # because a skill keyword appears in the advert, but because the posting
@@ -354,6 +396,13 @@ def _requirement_group_key(requirement: dict) -> str:
         requirement.get("source_text", ""),
     )).casefold()
     category = requirement.get("category", "")
+
+    # A stated minimum number of years is a hard, separately scored criterion. It must
+    # never be absorbed into a duty group (the word "software" used to pull it into
+    # "Troubleshooting and incident management").
+    own_text = requirement.get("requirement", "")
+    if _minimum_experience_years(own_text) is not None and "experience" in own_text.casefold():
+        return "standalone:" + re.sub(r"\W+", " ", own_text.casefold()).strip()
 
     # Avoid scoring repeated descriptions of the same collaboration and
     # problem-solving capabilities as separate requirements.
@@ -391,8 +440,8 @@ def _requirement_group_key(requirement: dict) -> str:
         return "end_user_support"
 
     if re.search(
-        r"\b(troubleshoot|incident|hardware|software|service requests?|"
-        r"resolve|documentation|support environment)\b",
+        r"\b(troubleshoot|incident|hardware|software (?:issues?|problems?|installation)|"
+        r"service requests?|support environment)\b",
         text,
     ):
         return "incident_and_troubleshooting"
@@ -490,8 +539,11 @@ def extract_job_criteria(job_description: str) -> Tuple[List[dict], List[dict]]:
     GLiNER provides entity hints; the complete source statement remains visible.
     """
     requirements, excluded, seen = [], [], set()
-    for sentence in split_into_sentences(job_description):
+    section = None
+    for sentence in split_into_sentences(_isolate_job_headings(job_description)):
         normalized = re.sub(r"\s+", " ", sentence).strip()
+        if JOB_SECTION_HEADING_PATTERN.fullmatch(normalized):
+            section = _section_for_heading(normalized) or section
         key = normalized.casefold().strip(" .;:-")
         if not key or key in seen:
             continue
@@ -508,7 +560,12 @@ def extract_job_criteria(job_description: str) -> Tuple[List[dict], List[dict]]:
 
         entities = _unique_entities(sentence)
         lowered = normalized.casefold()
-        has_requirement_signal = bool(entities) or any(
+        # Statements that state their own priority ("... skills required", "... preferred")
+        # are criteria even when GLiNER finds no entity in them.
+        explicit_priority = bool(
+            REQUIRED_PATTERN.search(normalized) or PREFERRED_PATTERN.search(normalized)
+        )
+        has_requirement_signal = bool(entities) or explicit_priority or any(
             cue in lowered for cue in (
                 "experience", "knowledge", "ability", "proficient",
                 "familiar", "understanding", "communication", "troubleshoot",
@@ -521,7 +578,7 @@ def extract_job_criteria(job_description: str) -> Tuple[List[dict], List[dict]]:
 
         category = _category(normalized, entities)
         criterion_type = _criterion_type(normalized, category)
-        priority, priority_source = _priority(normalized, criterion_type)
+        priority, priority_source = _priority(normalized, criterion_type, section)
         requirements.append({
             "requirement": normalized,
             "category": category,
