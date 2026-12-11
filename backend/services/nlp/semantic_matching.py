@@ -213,8 +213,8 @@ _EVIDENCE_MATCH_STOP_WORDS = frozenset({
     "platform", "platforms", "functionality", "ecosystem",
 })
 
-# A stated level such as "fluent" or "C1" is read as covering both spoken and written use.
-FLUENT_IMPLIES_BOTH_MODES = True
+# A stated level such as "fluent" or "C1" does not independently prove both spoken and written proficiency.
+FLUENT_IMPLIES_BOTH_MODES = False
 # Short phrases (e.g. a list item such as "certificate authorities") cannot reach a whole-
 # sentence cosine similarity of 0.72 against a long CV bullet, so for them an exact
 # lexical coverage is used instead. Calibrate on the labelled set.

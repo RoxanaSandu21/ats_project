@@ -28,6 +28,7 @@ def _aggregate_relevant_evidence(
             and evidence[index].get("evidence_type") not in (
                 "heading_or_title",
                 "calculated_experience_duration",
+                "education_entry",
             )
         ),
         key=lambda item: item[1],
@@ -186,11 +187,30 @@ def calculate_hybrid_match_score(job_description: str, cv_text: str) -> dict:
         is_duration_requirement = _is_professional_software_experience_requirement(
             req.get("requirement", "")
         )
+        is_education_requirement = _is_education_requirement(
+            grouped_assessment_requirement.get("requirement", "")
+        )
         candidate_indices = [
             index for index, item in enumerate(evidence)
-            if item.get("evidence_type") != "heading_or_title"
-            and item.get("evidence_type") != "calculated_experience_duration"
+            if item.get("evidence_type") not in (
+                "heading_or_title", "calculated_experience_duration", "education_entry"
+            )
         ]
+        if is_education_requirement:
+            # Degree criteria should be compared against education records first.
+            # Do not let generic paragraph retrieval or unrelated CV sections win.
+            education_profile = _education_requirement_profile(
+                grouped_assessment_requirement.get("requirement", "")
+            )
+            candidate_indices = [
+                index for index, item in enumerate(evidence)
+                if item.get("evidence_type") == "education_entry"
+            ]
+            if education_profile["allows_equivalent_experience"]:
+                candidate_indices.extend(
+                    index for index, item in enumerate(evidence)
+                    if item.get("evidence_type") == "calculated_experience_duration"
+                )
         if is_duration_requirement:
             calculated_indices = [
                 index for index, item in enumerate(evidence)
@@ -232,9 +252,12 @@ def calculate_hybrid_match_score(job_description: str, cv_text: str) -> dict:
             best_evidence = evidence[best_idx]
             status, strength, points = assessed[best_idx]
 
-            combined_evidence, combined_similarity = _aggregate_relevant_evidence(
-                evidence,
-                [float(value.item()) for value in best_similarity_per_evidence],
+            combined_evidence, combined_similarity = (
+                (None, 0.0) if is_education_requirement else
+                _aggregate_relevant_evidence(
+                    evidence,
+                    [float(value.item()) for value in best_similarity_per_evidence],
+                )
             )
             if combined_evidence is not None and status != "Full Match":
                 combined_status, combined_reason, combined_points = _assess_evidence(
@@ -251,12 +274,15 @@ def calculate_hybrid_match_score(job_description: str, cv_text: str) -> dict:
                     best_evidence = combined_evidence
                     best_similarity = combined_similarity
 
-            component_assessment = _assess_requirement_components(
-                grouped_assessment_requirement,
-                evidence,
-                evidence_embeddings,
-                entity_embeddings,
-                entity_indices,
+            component_assessment = (
+                None if is_education_requirement else
+                _assess_requirement_components(
+                    grouped_assessment_requirement,
+                    evidence,
+                    evidence_embeddings,
+                    entity_embeddings,
+                    entity_indices,
+                )
             )
             if component_assessment is not None:
                 status = component_assessment["status"]
@@ -300,7 +326,38 @@ def calculate_hybrid_match_score(job_description: str, cv_text: str) -> dict:
                 "similarity": round(float(best_similarity_per_evidence[index].item()), 3),
             })
 
-        if strength == "computed_professional_software_experience_below_minimum":
+        if strength == "equivalent_professional_experience_requires_human_review":
+            note = (
+                "The CV documents professional software-development experience that may be relevant "
+                "to the job's equivalent-experience alternative. The CV does not establish a formal "
+                "degree equivalency, so this is a Partial Match requiring human review."
+            )
+        elif strength == "no_equivalent_professional_experience_found":
+            note = "No qualifying dated professional software-development employment was identified as an alternative to the requested degree."
+        elif strength == "education_level_and_field_match":
+            note = "A structured CV education entry matches the requested degree level and field. Review the programme and institution details."
+        elif strength == "in_progress_degree_matches_ongoing_requirement":
+            note = "The CV identifies an ongoing university programme that matches the requested education level and field."
+        elif strength == "inferred_bachelor_from_completed_relevant_university_study":
+            note = (
+                "The CV identifies a completed, relevant university programme and a dated study period. "
+                "Bachelor-level education is inferred from the programme and duration rather than an explicit award title."
+            )
+        elif strength == "degree_in_progress_not_yet_completed":
+            note = "The CV identifies a relevant degree programme, but its completion is not documented."
+        elif strength == "education_completion_unknown":
+            note = "The CV identifies a relevant programme, but the available text does not establish whether it has been completed."
+        elif strength == "education_level_mismatch":
+            note = "The education entry does not establish one of the degree levels requested by the job."
+        elif strength == "education_field_mismatch":
+            note = "The education entry does not provide sufficient evidence that the field of study matches the job's requirement."
+        elif strength == "ongoing_education_not_found":
+            note = "The job asks for an ongoing programme, but this education entry does not show that it is currently in progress."
+        elif strength == "completed_degree_required":
+            note = "The job requires a completed degree, but the CV does not establish completion."
+        elif strength == "education_level_not_established":
+            note = "The CV shows university-related information, but it does not establish the requested degree level."
+        elif strength == "computed_professional_software_experience_below_minimum":
             note = (
                 "Professional software-development months were calculated from dated software-role entries "
                 "in the CV. The documented duration is below the job's stated minimum; partial points are "
@@ -316,13 +373,6 @@ def calculate_hybrid_match_score(job_description: str, cv_text: str) -> dict:
                 "No qualifying dated software-development employment entries were identified in the CV. "
                 "Internships, projects, sales, customer service, and IT support roles are not treated as "
                 "regular professional software-development employment by this calculation."
-            )
-        elif strength == "inferred_bachelor_from_completed_relevant_university_study":
-            note = (
-                "The CV lists a completed university programme in a relevant engineering discipline "
-                "with a dated study period of at least three academic years. The CV does not explicitly "
-                "name the award as a bachelor's degree, so the education level is inferred from the "
-                "programme and dates and should be verified against the formal diploma."
             )
         elif status == "Full Match":
             note = "Direct, source-grounded evidence supports this criterion. Review the excerpt to confirm its scope."

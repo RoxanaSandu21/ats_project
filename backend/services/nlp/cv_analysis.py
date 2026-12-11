@@ -2,10 +2,66 @@ import re
 from datetime import date
 from typing import List
 
+_CV_SECTION_HEADING_PATTERN = re.compile(
+    r"^(?:education(?:\s*(?:&|and)\s*(?:qualifications|training))?|educational background|"
+    r"academic background|academic history|academic qualifications|qualification|qualifications|"
+    r"professional experience|work experience|employment history|"
+    r"experience|projects?|selected projects|technical skills|skills|technologies|"
+    r"certifications?|languages|additional information|interests|"
+    r"professional development)\s*:?$",
+    re.IGNORECASE,
+)
+_CV_EDUCATION_SECTION_HEADING_PATTERN = re.compile(
+    r"^(?:education(?:\s*(?:&|and)\s*(?:qualifications|training))?|educational background|"
+    r"academic background|academic history|academic qualifications|qualification|qualifications)\s*:?$",
+    re.IGNORECASE,
+)
+_CV_INLINE_SECTION_HEADING_PATTERN = re.compile(
+    r"(?<![A-Za-z])(?P<heading>"
+    r"Education|EDUCATION|Education & Qualifications|EDUCATION & QUALIFICATIONS|"
+    r"Education and Qualifications|EDUCATION AND QUALIFICATIONS|Education & Training|EDUCATION & TRAINING|"
+    r"Educational Background|EDUCATIONAL BACKGROUND|Academic Background|ACADEMIC BACKGROUND|"
+    r"Academic History|ACADEMIC HISTORY|Academic Qualifications|ACADEMIC QUALIFICATIONS|"
+    r"Qualifications|QUALIFICATIONS|Professional Experience|PROFESSIONAL EXPERIENCE|"
+    r"Work Experience|WORK EXPERIENCE|Employment History|EMPLOYMENT HISTORY|"
+    r"Experience|EXPERIENCE|Projects|PROJECTS|Selected Projects|SELECTED PROJECTS|"
+    r"Technical Skills|TECHNICAL SKILLS|Skills|SKILLS|Technologies|TECHNOLOGIES|"
+    r"Certifications|CERTIFICATIONS|Languages|LANGUAGES|Additional Information|ADDITIONAL INFORMATION"
+    r")(?=[:\s]+[A-Z0-9])"
+)
+
+
+def _split_inline_cv_section_headings(text: str) -> List[str]:
+    """Separate section headings that PDF extraction has joined to adjacent text."""
+    result = []
+    for raw_line in (text or "").splitlines():
+        matches = list(_CV_INLINE_SECTION_HEADING_PATTERN.finditer(raw_line))
+        if not matches:
+            result.append(raw_line.strip())
+            continue
+
+        cursor = 0
+        for match in matches:
+            prefix = raw_line[cursor:match.start()].strip()
+            if prefix:
+                result.append(prefix)
+            result.append(match.group("heading").strip())
+            cursor = match.end()
+            while cursor < len(raw_line) and raw_line[cursor] in " :\t":
+                cursor += 1
+        suffix = raw_line[cursor:].strip()
+        if suffix:
+            result.append(suffix)
+    return [line for line in result if line]
+
+
 def _looks_like_cv_heading(text: str) -> bool:
-    words = text.split()
-    if len(words) <= 8 and not re.search(r"[.!?]", text):
-        letters = [char for char in text if char.isalpha()]
+    normalized = re.sub(r"\s+", " ", (text or "").strip())
+    if _CV_SECTION_HEADING_PATTERN.fullmatch(normalized):
+        return True
+    words = normalized.split()
+    if len(words) <= 8 and not re.search(r"[.!?]", normalized):
+        letters = [char for char in normalized if char.isalpha()]
         if letters and sum(word[:1].isupper() for word in words if word) >= max(2, len(words) - 1):
             return True
     return False
@@ -213,6 +269,26 @@ def extract_cv_evidence(cv_text: str) -> List[dict]:
         evidence.append(item)
         by_normalized_text[normalized] = item
 
+    # Education is structured evidence: preserve each programme and its own dates
+    # rather than making the scorer reconstruct qualifications from generic windows.
+    for education_entry in _extract_education_entries(cv_text):
+        source_text = education_entry["source_text"]
+        entities = _unique_entities(source_text)
+        evidence.append({
+            "text": source_text,
+            "quote": source_text,
+            "label": (
+                f"Education entry: {education_entry.get('programme') or education_entry.get('degree_level')}"
+            ),
+            "type": "education_entry",
+            "evidence_type": "education_entry",
+            "entities": [
+                {"text": entity["text"], "type": entity["type"]}
+                for entity in entities
+            ],
+            **education_entry,
+        })
+
     return evidence
 
 _EDUCATION_MONTH_PATTERN = (
@@ -237,6 +313,168 @@ _EDUCATION_COMPLETED_PATTERN = re.compile(
     r"earned (?:a )?(?:bachelor|baccalaureate)|completed (?:a )?(?:bachelor|baccalaureate))\b",
     re.IGNORECASE,
 )
+
+
+_EDUCATION_DEGREE_ANCHOR_PATTERN = re.compile(
+    r"\b(?P<degree>bachelor(?:'s|s)?|baccalaureate|b\.?\s?sc\.?|b\.?\s?s\.?|"
+    r"b\.?\s?a\.?|master(?:'s|s)?|m\.?\s?sc\.?|m\.?\s?s\.?|"
+    r"m\.?\s?a\.?|mba|ph\.?\s?d\.?|doctorate|associate(?:'s|s)?)\b",
+    re.IGNORECASE,
+)
+_EDUCATION_INSTITUTION_PATTERN = re.compile(
+    r"\b(faculty|university|college|institute|school|academy)\b",
+    re.IGNORECASE,
+)
+
+
+def _education_degree_level(value: str) -> str:
+    normalized = re.sub(r"[^a-z]", "", (value or "").casefold())
+    if "master" in normalized or normalized in {"msc", "ms", "ma", "mba"}:
+        return "master"
+    if "bachelor" in normalized or "baccalaureate" in normalized or normalized in {
+        "bsc", "bs", "ba"
+    }:
+        return "bachelor"
+    if "phd" in normalized or "doctorate" in normalized:
+        return "doctorate"
+    if "associate" in normalized:
+        return "associate"
+    return "university_study"
+
+
+def _extract_education_entries(cv_text: str) -> List[dict]:
+    """Extract separate education programmes with programme text, institution and dates.
+
+    The parser uses the Education section and date-range boundaries. It does not
+    infer a degree title from a faculty name; unnamed university programmes remain
+    classified as university_study so the evidence assessor can apply stricter,
+    requirement-specific inference rules.
+    """
+    normalized_lines = _split_inline_cv_section_headings(cv_text)
+    education_lines = []
+    in_education = False
+    found_education_section = False
+
+    for line in normalized_lines:
+        heading = re.sub(r"\s+", " ", line.strip()).strip(": ")
+        if _CV_SECTION_HEADING_PATTERN.fullmatch(heading):
+            if _CV_EDUCATION_SECTION_HEADING_PATTERN.fullmatch(heading):
+                in_education = True
+                found_education_section = True
+                continue
+            if in_education:
+                break
+            continue
+        if in_education:
+            education_lines.append(line.strip())
+
+    if not found_education_section or not education_lines:
+        return []
+
+    education_text = "\n".join(line for line in education_lines if line)
+    # Some PDF extractors flatten several education fields onto one physical
+    # line. Restore boundaries before institution names and date ranges so the
+    # programme, institution, and dates can be assigned to the same entry.
+    education_text = re.sub(
+        r"(?<!^)\s+(?=(?:faculty|university|college|institute|school|academy)\b)",
+        "\n",
+        education_text,
+        flags=re.IGNORECASE,
+    )
+    education_text = _EDUCATION_DATE_RANGE_PATTERN.sub(
+        lambda match: "\n" + match.group(0),
+        education_text,
+    )
+    date_ranges = list(_EDUCATION_DATE_RANGE_PATTERN.finditer(education_text))
+    segments = []
+
+    if date_ranges:
+        previous_end = 0
+        for date_match in date_ranges:
+            segment = education_text[previous_end:date_match.end()].strip()
+            previous_end = date_match.end()
+            if segment:
+                segments.append(segment)
+        trailing = education_text[previous_end:].strip()
+        if trailing and (
+            _EDUCATION_DEGREE_ANCHOR_PATTERN.search(trailing)
+            or _EDUCATION_INSTITUTION_PATTERN.search(trailing)
+        ):
+            segments.append(trailing)
+    else:
+        degree_matches = list(_EDUCATION_DEGREE_ANCHOR_PATTERN.finditer(education_text))
+        for index, degree_match in enumerate(degree_matches):
+            line_start = education_text.rfind("\n", 0, degree_match.start()) + 1
+            next_start = (
+                education_text.rfind("\n", 0, degree_matches[index + 1].start()) + 1
+                if index + 1 < len(degree_matches) else len(education_text)
+            )
+            segment = education_text[line_start:next_start].strip()
+            if segment:
+                segments.append(segment)
+        if not segments and _EDUCATION_INSTITUTION_PATTERN.search(education_text):
+            segments.append(education_text)
+
+    entries = []
+    for segment in segments:
+        lines = [line.strip(" \t•-") for line in segment.splitlines() if line.strip(" \t•-")]
+        if not lines:
+            continue
+        degree_match = _EDUCATION_DEGREE_ANCHOR_PATTERN.search(segment)
+        date_match = _EDUCATION_DATE_RANGE_PATTERN.search(segment)
+        institution_lines = [
+            line for line in lines
+            if _EDUCATION_INSTITUTION_PATTERN.search(line)
+            and not _EDUCATION_DATE_RANGE_PATTERN.search(line)
+        ]
+        programme_lines = [
+            line for line in lines
+            if not _EDUCATION_INSTITUTION_PATTERN.search(line)
+            and not _EDUCATION_DATE_RANGE_PATTERN.search(line)
+            and not _CV_SECTION_HEADING_PATTERN.fullmatch(line.strip(": "))
+        ]
+        programme = " ".join(programme_lines).strip()
+        institution = " | ".join(institution_lines).strip()
+
+        if not degree_match and not institution:
+            continue
+
+        degree_level = (
+            _education_degree_level(degree_match.group("degree"))
+            if degree_match else "university_study"
+        )
+        start_date = date_match.group("start") if date_match else None
+        end_date = date_match.group("end") if date_match else None
+
+        if end_date and end_date.casefold() in {"present", "current", "ongoing"}:
+            completion_status = "in_progress"
+        elif end_date:
+            end_index = _month_year_index(end_date)
+            current_index = _month_year_index("Present")
+            completion_status = (
+                "completed" if end_index is not None and end_index < current_index
+                else "in_progress"
+            )
+        elif _EDUCATION_COMPLETED_PATTERN.search(segment):
+            completion_status = "completed"
+        elif _EDUCATION_IN_PROGRESS_PATTERN.search(segment):
+            completion_status = "in_progress"
+        else:
+            completion_status = "unknown"
+
+        entries.append({
+            "degree_level": degree_level,
+            "programme": programme,
+            "institution": institution,
+            "start_date": start_date,
+            "end_date": end_date,
+            "date_range": date_match.group(0) if date_match else None,
+            "completion_status": completion_status,
+            "source_text": segment,
+        })
+
+    return entries
+
 
 # Programme names for established engineering disciplines. These are academic
 # field aliases, not candidate-skill keywords; they are used only when the job
@@ -497,13 +735,15 @@ def _education_programme_duration_months(text: str, anchor_start: int, anchor_en
 
 
 def _has_completed_relevant_university_study(text: str, requirement_text: str) -> bool:
-    """Infer bachelor-level study only from a completed, relevant long-cycle programme.
+    """Infer bachelor-level study only from a named, completed university programme.
 
-    An omitted award label may be inferred when the CV identifies a university-
-    linked programme in a requested field, with a completed date range of at
-    least three academic years. A short course or ongoing master's programme
-    is not treated as a completed bachelor's qualification.
+    The requested field must appear in the programme title, not merely in a
+    faculty/institution name. An institution and a completed study period of at
+    least three academic years are also required.
     """
+    # Some extracted text fixtures and PDF converters encode line breaks
+    # literally. Normalize those before associating programme and institution lines.
+    text = (text or "").replace("\\r\\n", "\n").replace("\\n", "\n").replace("\\r", "\n")
     field_clause = re.search(
         r"\bdegree\b\s+in\s+(.+?)(?:\s*,?\s+or equivalent\b|$)",
         requirement_text,
@@ -521,54 +761,64 @@ def _has_completed_relevant_university_study(text: str, requirement_text: str) -
         "engineering" in field.casefold() for field in target_fields
     )
 
-    # First accept an exact requested field in a university-linked programme,
-    # but still require enough dated study to support a bachelor's-level inference.
-    for field in target_fields:
-        match = re.search(rf"\b{re.escape(field)}\b", text, re.IGNORECASE)
-        if not match:
-            continue
-        nearby = text[max(0, match.start() - 180):min(len(text), match.end() + 180)]
-        if not re.search(
+    lines = text.splitlines()
+    offset = 0
+    for line in lines:
+        # A faculty or institution line can establish where the programme was
+        # studied, but cannot itself establish the programme's subject.
+        is_institution_line = re.search(
             r"\b(faculty|university|college|institute|school)\b",
-            nearby,
+            line,
             re.IGNORECASE,
-        ):
-            continue
-        if (
-            _education_completion_status(text, match.start(), match.end()) is True
-            and _education_programme_duration_months(text, match.start(), match.end()) >= 34
-        ):
-            return True
+        )
+        if not is_institution_line:
+            for field in target_fields:
+                match = re.search(rf"\b{re.escape(field)}\b", line, re.IGNORECASE)
+                if not match:
+                    continue
+                anchor_start = offset + match.start()
+                anchor_end = offset + match.end()
+                nearby = text[max(0, anchor_start - 180):min(len(text), anchor_end + 180)]
+                has_institution = bool(re.search(
+                    r"\b(faculty|university|college|institute|school)\b",
+                    nearby,
+                    re.IGNORECASE,
+                ))
+                if (
+                    has_institution
+                    and _education_completion_status(text, anchor_start, anchor_end) is True
+                    and _education_programme_duration_months(text, anchor_start, anchor_end) >= 34
+                ):
+                    return True
+        offset += len(line) + 1
 
     # Some engineering bachelor's programmes are named after their discipline
     # (e.g. Microelectronics) rather than containing the literal word
     # "Engineering". Match the programme title, not a faculty name alone.
     if engineering_requested:
         offset = 0
-        for line in text.splitlines():
+        for line in lines:
             line_match = _RELATED_ENGINEERING_PROGRAM_PATTERN.search(line)
             is_institution_line = re.search(
                 r"\b(faculty|university|college|institute|school)\b",
                 line,
                 re.IGNORECASE,
             )
-            if not line_match or is_institution_line:
-                offset += len(line) + 1
-                continue
-            anchor_start = offset + line_match.start()
-            anchor_end = offset + line_match.end()
-            nearby = text[max(0, anchor_start - 180):min(len(text), anchor_end + 180)]
-            has_institution_context = bool(re.search(
-                r"\b(faculty|university|college|institute|school)\b",
-                nearby,
-                re.IGNORECASE,
-            ))
-            if (
-                has_institution_context
-                and _education_completion_status(text, anchor_start, anchor_end) is True
-                and _education_programme_duration_months(text, anchor_start, anchor_end) >= 34
-            ):
-                return True
+            if line_match and not is_institution_line:
+                anchor_start = offset + line_match.start()
+                anchor_end = offset + line_match.end()
+                nearby = text[max(0, anchor_start - 180):min(len(text), anchor_end + 180)]
+                has_institution_context = bool(re.search(
+                    r"\b(faculty|university|college|institute|school)\b",
+                    nearby,
+                    re.IGNORECASE,
+                ))
+                if (
+                    has_institution_context
+                    and _education_completion_status(text, anchor_start, anchor_end) is True
+                    and _education_programme_duration_months(text, anchor_start, anchor_end) >= 34
+                ):
+                    return True
             offset += len(line) + 1
     return False
 

@@ -12,6 +12,11 @@ from services.nlp_service import (
     _assess_evidence,
     _combine_component_assessments,
     _extract_professional_software_experience,
+    _extract_education_entries,
+    _education_requirement_profile,
+    _looks_like_cv_heading,
+    extract_cv_evidence,
+    calculate_hybrid_match_score,
     _assess_requirement_components,
     _split_requirement_components,
     _evidence_support_level,
@@ -428,6 +433,394 @@ class EducationInferenceTests(unittest.TestCase):
         )
         evidence = {"quote": quote, "text": quote, "evidence_type": "context"}
         self.assertEqual(_evidence_support_level(self.REQUIREMENT, evidence), "none")
+
+
+    def test_single_word_education_heading_is_recognized(self):
+        self.assertTrue(_looks_like_cv_heading("Education"))
+        self.assertTrue(_looks_like_cv_heading("Experience"))
+        self.assertTrue(_looks_like_cv_heading("Academic Background"))
+
+    def test_flattened_cv_text_is_split_into_separate_education_entries(self):
+        cv = (
+            "Roxana Sandu | Iași | Education "
+            "Masters in Software Development and Business Information Systems "
+            "Faculty of Economics and Business Administration October 2025 - Present "
+            "Faculty of Computer Science Iași Alexandru Ioan Cuza University "
+            "October 2021 - July 2025 Experience Junior Java Developer Endava"
+        )
+        entries = _extract_education_entries(cv)
+
+        self.assertEqual(len(entries), 2)
+        self.assertEqual(entries[0]["degree_level"], "master")
+        self.assertEqual(entries[0]["completion_status"], "in_progress")
+        self.assertIn("Software Development", entries[0]["programme"])
+        self.assertEqual(entries[1]["degree_level"], "university_study")
+        self.assertEqual(entries[1]["completion_status"], "completed")
+        self.assertIn("Faculty of Computer Science", entries[1]["institution"])
+        self.assertNotIn("Junior Java Developer", " ".join(
+            entry["source_text"] for entry in entries
+        ))
+
+    def test_extract_cv_evidence_emits_structured_education_entries(self):
+        cv = (
+            "Candidate Name | Education "
+            "Masters in Software Development and Business Information Systems "
+            "Faculty of Economics and Business Administration October 2025 - Present "
+            "Faculty of Computer Science Iași Alexandru Ioan Cuza University "
+            "October 2021 - July 2025 Experience Junior Java Developer Endava"
+        )
+        with patch("services.nlp_service.cv_analysis._unique_entities", return_value=[]):
+            evidence = extract_cv_evidence(cv)
+
+        entries = [
+            item for item in evidence
+            if item.get("evidence_type") == "education_entry"
+        ]
+        self.assertEqual(len(entries), 2)
+        self.assertEqual(entries[0]["completion_status"], "in_progress")
+        self.assertEqual(entries[1]["completion_status"], "completed")
+
+    def test_technical_ongoing_degree_does_not_accept_unrelated_business_programme(self):
+        requirement = "Ongoing University Degree in technical fields."
+        evidence = {
+            "evidence_type": "education_entry",
+            "degree_level": "master",
+            "completion_status": "in_progress",
+            "programme": "Business Administration",
+            "institution": "Faculty of Business Administration",
+            "source_text": (
+                "Master in Business Administration\\n"
+                "Faculty of Business Administration\\nOctober 2025 - Present"
+            ),
+        }
+        with patch("services.nlp_service.evidence_assessment.embedding_model", None):
+            with patch("services.nlp_service.evidence_assessment.util", None):
+                status, reason, points = _assess_evidence(
+                    {"requirement": requirement},
+                    evidence,
+                    0.75,
+                )
+        self.assertEqual(status, "Missing")
+        self.assertEqual(reason, "education_field_mismatch")
+        self.assertEqual(points, 0.0)
+
+    def test_bachelor_or_masters_requirement_accepts_relevant_completed_bachelor(self):
+        requirement = (
+            "Bachelor's or master's degree in computer science, engineering, "
+            "or a related field (or equivalent professional experience) is strongly recommended."
+        )
+        evidence = {
+            "evidence_type": "education_entry",
+            "degree_level": "university_study",
+            "completion_status": "completed",
+            "programme": "Computer Science",
+            "institution": "Faculty of Computer Science, Alexandru Ioan Cuza University",
+            "source_text": (
+                "Faculty of Computer Science, Alexandru Ioan Cuza University "
+                "October 2021 - July 2025"
+            ),
+            "quote": (
+                "Faculty of Computer Science, Alexandru Ioan Cuza University "
+                "October 2021 - July 2025"
+            ),
+        }
+        status, reason, points = _assess_evidence(
+            {"requirement": requirement, "criterion_type": "qualification"},
+            evidence,
+            0.30,
+        )
+        self.assertEqual(status, "Full Match")
+        self.assertEqual(
+            reason,
+            "inferred_bachelor_from_completed_relevant_university_study",
+        )
+        self.assertEqual(points, 80.0)
+
+    def test_flattened_roxana_style_cv_matches_bachelor_or_masters_requirement(self):
+        cv = (
+            "Roxana Sandu | Education "
+            "Masters in Software Development and Business Information Systems "
+            "Faculty of Economics and Business Administration October 2025 - Present "
+            "Faculty of Computer Science Iași Alexandru Ioan Cuza University "
+            "October 2021 - July 2025 Experience Junior Java Developer Endava"
+        )
+        requirement = (
+            "Bachelor's or master's degree in computer science, engineering, "
+            "or a related field (or equivalent professional experience) is strongly recommended."
+        )
+        entries = _extract_education_entries(cv)
+        assessments = [
+            _assess_evidence(
+                {"requirement": requirement, "criterion_type": "qualification"},
+                {
+                    "evidence_type": "education_entry",
+                    **entry,
+                },
+                0.30,
+            )
+            for entry in entries
+        ]
+        self.assertIn(("Full Match", "inferred_bachelor_from_completed_relevant_university_study", 80.0), assessments)
+
+    def test_bs_degree_abbreviation_is_recognized(self):
+        requirement = "BS Degree in Computer Science or applicable programming area of study."
+        evidence = {
+            "evidence_type": "education_entry",
+            "degree_level": "bachelor",
+            "completion_status": "completed",
+            "programme": "Bachelor of Science in Computer Science",
+            "institution": "Alexandru Ioan Cuza University",
+            "source_text": (
+                "Bachelor of Science in Computer Science\\n"
+                "Alexandru Ioan Cuza University\\nOctober 2021 - July 2025"
+            ),
+        }
+        status, _, points = _assess_evidence(
+            {"requirement": requirement},
+            evidence,
+            0.20,
+        )
+        self.assertEqual(status, "Full Match")
+        self.assertEqual(points, 80.0)
+
+    def test_generic_university_degree_matches_a_completed_university_programme(self):
+        evidence = {
+            "evidence_type": "education_entry",
+            "degree_level": "university_study",
+            "completion_status": "completed",
+            "programme": "Computer Science",
+            "institution": "Alexandru Ioan Cuza University",
+            "source_text": (
+                "Faculty of Computer Science, Alexandru Ioan Cuza University "
+                "October 2021 - July 2025"
+            ),
+        }
+        status, _, points = _assess_evidence(
+            {"requirement": "University Degree"},
+            evidence,
+            0.10,
+        )
+        self.assertEqual(status, "Full Match")
+        self.assertEqual(points, 80.0)
+
+    def test_ongoing_university_degree_accepts_current_masters_programme(self):
+        requirement = (
+            "Ongoing University Degree in technical fields "
+            "(e.g. Mechanics, first year of a master's degree)"
+        )
+        evidence = {
+            "evidence_type": "education_entry",
+            "degree_level": "master",
+            "completion_status": "in_progress",
+            "programme": "Software Development and Business Information Systems",
+            "institution": "Faculty of Economics and Business Administration",
+            "source_text": (
+                "Masters in Software Development and Business Information Systems\\n"
+                "Faculty of Economics and Business Administration\\nOctober 2025 - Present"
+            ),
+        }
+        status, reason, points = _assess_evidence(
+            {"requirement": requirement},
+            evidence,
+            0.20,
+        )
+        self.assertEqual(status, "Full Match")
+        self.assertEqual(reason, "in_progress_degree_matches_ongoing_requirement")
+        self.assertEqual(points, 80.0)
+
+    def test_explicit_unrelated_programme_is_not_rescued_by_faculty_name(self):
+        evidence = {
+            "evidence_type": "education_entry",
+            "degree_level": "university_study",
+            "completion_status": "completed",
+            "programme": "Business Administration",
+            "institution": "Faculty of Computer Science, Example University",
+            "source_text": (
+                "Business Administration\\n"
+                "Faculty of Computer Science, Example University\\n"
+                "October 2021 - July 2025"
+            ),
+        }
+        status, reason, points = _assess_evidence(
+            {"requirement": "Bachelor's degree in Computer Science"},
+            evidence,
+            0.90,
+        )
+        self.assertEqual(status, "Missing")
+        self.assertEqual(reason, "education_field_mismatch")
+        self.assertEqual(points, 0.0)
+
+    def test_completed_degree_does_not_satisfy_an_ongoing_degree_requirement(self):
+        requirement = "Ongoing University Degree in technical fields."
+        evidence = {
+            "evidence_type": "education_entry",
+            "degree_level": "bachelor",
+            "completion_status": "completed",
+            "programme": "Computer Science",
+            "institution": "Alexandru Ioan Cuza University",
+            "source_text": "Bachelor of Science in Computer Science, 2021 - 2025",
+        }
+        status, reason, points = _assess_evidence(
+            {"requirement": requirement},
+            evidence,
+            0.70,
+        )
+        self.assertEqual(status, "Missing")
+        self.assertEqual(reason, "ongoing_education_not_found")
+        self.assertEqual(points, 0.0)
+
+    def test_completed_masters_can_satisfy_a_bachelors_minimum(self):
+        evidence = {
+            "evidence_type": "education_entry",
+            "degree_level": "master",
+            "completion_status": "completed",
+            "programme": "Software Development and Computer Science",
+            "source_text": "Master's in Software Development and Computer Science, 2022 - 2024",
+        }
+        status, _, points = _assess_evidence(
+            {"requirement": "Bachelor's degree in Computer Science"},
+            evidence,
+            0.80,
+        )
+        self.assertEqual(status, "Full Match")
+        self.assertEqual(points, 80.0)
+
+    def test_full_scoring_pipeline_prefers_structured_education_entry(self):
+        import torch
+
+        requirement = {
+            "requirement": "Bachelor's degree in Computer Science",
+            "source_text": "Bachelor's degree in Computer Science",
+            "source_statements": ["Bachelor's degree in Computer Science"],
+            "category": "qualification",
+            "criterion_type": "qualification",
+            "priority": "required",
+            "priority_source": "explicit wording",
+            "entities": [],
+        }
+        generic_context = {
+            "text": "Education",
+            "quote": "Education",
+            "label": "CV context excerpt",
+            "evidence_type": "context",
+            "entities": [],
+        }
+        education_entry = {
+            "text": (
+                "Bachelor of Science in Computer Science\\n"
+                "Faculty of Computer Science, Example University\\n"
+                "October 2021 - July 2025"
+            ),
+            "quote": (
+                "Bachelor of Science in Computer Science\\n"
+                "Faculty of Computer Science, Example University\\n"
+                "October 2021 - July 2025"
+            ),
+            "label": "Education entry: Bachelor of Science in Computer Science",
+            "evidence_type": "education_entry",
+            "degree_level": "bachelor",
+            "completion_status": "completed",
+            "programme": "Bachelor of Science in Computer Science",
+            "institution": "Faculty of Computer Science, Example University",
+            "source_text": (
+                "Bachelor of Science in Computer Science\\n"
+                "Faculty of Computer Science, Example University\\n"
+                "October 2021 - July 2025"
+            ),
+            "entities": [],
+        }
+
+        class FixedEmbeddingModel:
+            def encode(self, texts, **kwargs):
+                return torch.ones((len(texts), 8), dtype=torch.float32)
+
+        with patch(
+            "services.nlp_service.extract_job_criteria",
+            return_value=([requirement], []),
+        ):
+            with patch(
+                "services.nlp_service.extract_cv_evidence",
+                return_value=[generic_context, education_entry],
+            ):
+                with patch(
+                    "services.nlp_service.embedding_model",
+                    FixedEmbeddingModel(),
+                ):
+                    result = calculate_hybrid_match_score(
+                        "Bachelor's degree in Computer Science",
+                        "Education",
+                    )
+
+        match = result["match_results"][0]
+        self.assertEqual(match["status"], "Full Match")
+        self.assertEqual(match["score"], 80.0)
+        self.assertIn("Bachelor of Science in Computer Science", match["cv_evidence"])
+        self.assertNotEqual(match["cv_evidence"], "Education")
+
+    def test_faculty_only_completed_university_entry_is_partial_for_bachelor_requirement(self):
+        evidence = {
+            "evidence_type": "education_entry",
+            "degree_level": "university_study",
+            "completion_status": "completed",
+            "programme": "",
+            "institution": "Faculty of Computer Science, Example University",
+            "source_text": (
+                "Faculty of Computer Science, Example University\\n"
+                "October 2021 - July 2025"
+            ),
+        }
+        status, reason, points = _assess_evidence(
+            {"requirement": "Bachelor's degree in Computer Science"},
+            evidence,
+            0.90,
+        )
+        self.assertEqual(status, "Partial Match")
+        self.assertEqual(reason, "education_level_not_established")
+        self.assertEqual(points, 50.0)
+
+    def test_parenthetical_equivalent_experience_is_recognized(self):
+        requirement = (
+            "Bachelor's or master's degree in computer science, engineering, "
+            "or a related field (or equivalent professional experience)."
+        )
+        profile = _education_requirement_profile(requirement)
+        self.assertTrue(profile["allows_equivalent_experience"])
+
+    def test_equivalent_professional_experience_is_partial_and_requires_review(self):
+        requirement = (
+            "Bachelor's degree in Computer Science or equivalent professional experience."
+        )
+        evidence = {
+            "evidence_type": "calculated_experience_duration",
+            "experience_months": 48,
+            "source_text": "Calculated professional software-development experience: 48 months.",
+            "quote": "Calculated professional software-development experience: 48 months.",
+        }
+        status, reason, points = _assess_evidence(
+            {"requirement": requirement},
+            evidence,
+            0.50,
+        )
+        self.assertEqual(status, "Partial Match")
+        self.assertEqual(reason, "equivalent_professional_experience_requires_human_review")
+        self.assertEqual(points, 50.0)
+
+    def test_masters_only_requirement_does_not_accept_bachelors(self):
+        evidence = {
+            "evidence_type": "education_entry",
+            "degree_level": "bachelor",
+            "completion_status": "completed",
+            "programme": "Computer Science",
+            "source_text": "Bachelor of Science in Computer Science, 2021 - 2025",
+        }
+        status, reason, points = _assess_evidence(
+            {"requirement": "Master's degree in Computer Science"},
+            evidence,
+            0.80,
+        )
+        self.assertEqual(status, "Missing")
+        self.assertEqual(reason, "education_level_mismatch")
+        self.assertEqual(points, 0.0)
 
 
 class RequirementDeduplicationTests(unittest.TestCase):

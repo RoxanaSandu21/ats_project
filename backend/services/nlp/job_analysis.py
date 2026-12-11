@@ -389,8 +389,8 @@ def _group_job_requirements(requirements: List[dict]) -> List[dict]:
                     seen_entities.add(entity_key)
 
         first = members[0]
-        if key.startswith("standalone:") or len(members) == 1:
-            label = first["requirement"]  # a single statement keeps its own words
+        if key.startswith("standalone:"):
+            label = first["requirement"]  # standalone criteria keep their own wording
         elif key == "cross_functional_collaboration":
             # The old fixed label named Product Management, QA and DevOps in every ad.
             label = max((item["requirement"] for item in members), key=len)

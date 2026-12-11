@@ -1,5 +1,322 @@
 import re
-from typing import Dict, List, Tuple
+from typing import Dict, List, Optional, Tuple
+
+
+_EDUCATION_REQUIREMENT_PATTERN = re.compile(
+    r"\b(?:bachelor(?:'s)?|baccalaureate|b\.?\s?sc\.?|b\.?\s?s\.?|b\.?\s?a\.?|"
+    r"master(?:'s|s)?|m\.?\s?sc\.?|m\.?\s?s\.?|m\.?\s?a\.?|mba|ph\.?\s?d\.?|"
+    r"doctorate|associate(?:'s|s)?|university\s+degree|academic\s+degree|degree\s+in)\b",
+    re.IGNORECASE,
+)
+
+
+def _is_education_requirement(requirement_text: str) -> bool:
+    """Identify degree/education criteria without classifying unrelated qualifications."""
+    return bool(_EDUCATION_REQUIREMENT_PATTERN.search(requirement_text or ""))
+
+
+def _education_requirement_profile(requirement_text: str) -> dict:
+    text = requirement_text or ""
+    # Parenthetical examples describe possible cases, not necessarily required
+    # degree levels. They are excluded when interpreting the minimum level.
+    core_text = re.sub(r"\([^)]*\)", " ", text)
+    lowered = core_text.casefold()
+    bachelor = bool(re.search(
+        r"\b(?:bachelor(?:'s)?|baccalaureate|b\.?\s?sc\.?|b\.?\s?s\.?|b\.?\s?a\.?)\b",
+        lowered,
+    ))
+    master = bool(re.search(
+        r"\b(?:master(?:'s|s)?|m\.?\s?sc\.?|m\.?\s?s\.?|m\.?\s?a\.?|mba)\b",
+        lowered,
+    ))
+    doctorate = bool(re.search(r"\b(?:ph\.?\s?d\.?|doctorate)\b", lowered))
+    associate = bool(re.search(r"\bassociate(?:'s)?\b", lowered))
+
+    accepted_levels = []
+    if bachelor:
+        accepted_levels.append("bachelor")
+    if master:
+        accepted_levels.append("master")
+    if doctorate:
+        accepted_levels.append("doctorate")
+    if associate:
+        accepted_levels.append("associate")
+    if not accepted_levels:
+        accepted_levels = ["bachelor", "master", "doctorate", "associate", "university_study"]
+
+    requires_ongoing = bool(re.search(
+        r"\b(ongoing|in progress|currently enrolled|currently pursuing|"
+        r"pursuing a degree|first year|studying toward)\b",
+        lowered,
+    ))
+    requires_completed = bool(re.search(
+        r"\b(completed|graduated|degree awarded|degree conferred|must hold|hold a degree)\b",
+        lowered,
+    ))
+
+    field_clause = re.search(
+        r"\b(?:degree|diploma)\s+(?:in|of)\s+(.+)$",
+        core_text,
+        re.IGNORECASE,
+    )
+    target_fields = []
+    if field_clause:
+        field_text = re.split(
+            r"\b(?:or equivalent|equivalent work experience|is strongly recommended|"
+            r"is required|is preferred|would be an advantage|preferred|required)\b|[.;]",
+            field_clause.group(1),
+            maxsplit=1,
+            flags=re.IGNORECASE,
+        )[0]
+        field_text = re.sub(r"\([^)]*\)", " ", field_text)
+        for field in re.split(r",|\bor\b", field_text, flags=re.IGNORECASE):
+            normalized = re.sub(r"^[\s(]*(?:a|an|the)\s+", "", field.strip(" ()"))
+            if not normalized:
+                continue
+            if re.search(
+                r"\b(?:related|relevant|technical)\s+fields?\b|"
+                r"\bapplicable programming area of study\b",
+                normalized,
+                re.IGNORECASE,
+            ):
+                continue
+            target_fields.append(normalized)
+
+    return {
+        "accepted_levels": accepted_levels,
+        "requires_ongoing": requires_ongoing,
+        "requires_completed": requires_completed,
+        "target_fields": target_fields,
+        "allows_related_field": bool(re.search(r"\brelated\s+field\b", lowered)),
+        "requires_technical_field": bool(re.search(r"\btechnical\s+fields?\b", lowered)),
+        "allows_equivalent_experience": bool(re.search(r"\bequivalent\b", text.casefold())),
+    }
+
+
+def _education_entry_field_matches(
+    profile: dict,
+    evidence: dict,
+    requirement_text: str,
+) -> bool:
+    source = (evidence.get("source_text") or evidence.get("quote") or evidence.get("text") or "")
+    programme = (evidence.get("programme") or "").strip()
+    target_fields = profile.get("target_fields") or []
+
+    # The actual programme title is the primary subject evidence. Do not use
+    # a faculty/institution name as a substitute for an omitted programme title.
+    if target_fields and not programme:
+        return False
+
+    normalized_programme = re.sub(r"\s+", " ", programme.casefold())
+    if target_fields and any(field.casefold() in normalized_programme for field in target_fields):
+        return True
+
+    if profile.get("requires_technical_field"):
+        # This is an academic-discipline check, not a technical-skill vocabulary.
+        technical_discipline = bool(re.search(
+            r"\b(computer|software|information technology|informatics|engineering|"
+            r"mathematics|physics|chemistry|electronics|mechanical|mechanics|"
+            r"automation|robotics|data science|information systems|telecommunications)\b",
+            programme,
+            re.IGNORECASE,
+        ))
+        if technical_discipline:
+            return True
+        model = globals().get("embedding_model")
+        similarity_utility = globals().get("util")
+        if model is not None and similarity_utility is not None and programme:
+            try:
+                vectors = model.encode(
+                    ["technical university degree programme", programme],
+                    convert_to_tensor=True,
+                    normalize_embeddings=True,
+                    show_progress_bar=False,
+                )
+                similarity = float(
+                    similarity_utility.cos_sim(vectors[0:1], vectors[1:2])[0][0].item()
+                )
+                if similarity >= 0.52:
+                    return True
+            except Exception:
+                pass
+        return False
+
+    # A "related field" is semantic, not a fixed list of degree-name aliases.
+    # Compare each requested discipline to the programme separately.
+    if profile.get("allows_related_field") and target_fields and programme:
+        model = globals().get("embedding_model")
+        similarity_utility = globals().get("util")
+        if model is not None and similarity_utility is not None:
+            try:
+                vectors = model.encode(
+                    target_fields + [programme],
+                    convert_to_tensor=True,
+                    normalize_embeddings=True,
+                    show_progress_bar=False,
+                )
+                similarities = similarity_utility.cos_sim(
+                    vectors[:-1], vectors[-1:]
+                )
+                if float(similarities.max().item()) >= 0.58:
+                    return True
+            except Exception:
+                # Lexical and deterministic checks remain available if the
+                # embedding model cannot produce a field comparison.
+                pass
+    return not target_fields
+
+
+
+def _education_entry_has_completed_university_period(evidence: dict) -> bool:
+    """Check that an education entry has an institution and at least 34 completed months."""
+    source = evidence.get("source_text") or evidence.get("quote") or ""
+    if not _EDUCATION_INSTITUTION_PATTERN.search(source):
+        return False
+    date_match = _EDUCATION_DATE_RANGE_PATTERN.search(source)
+    if date_match is None or date_match.group("end").casefold() in {
+        "present", "current", "ongoing"
+    }:
+        return False
+    start_index = _month_year_index(date_match.group("start"))
+    end_index = _month_year_index(date_match.group("end"))
+    return (
+        start_index is not None
+        and end_index is not None
+        and end_index >= start_index
+        and end_index - start_index + 1 >= 34
+    )
+
+
+def _education_entry_has_degree_duration(evidence: dict) -> bool:
+    """Infer a bachelor's level only when a programme title and study period are documented."""
+    return bool(
+        (evidence.get("programme") or "").strip()
+        and _education_entry_has_completed_university_period(evidence)
+    )
+
+
+def _education_entry_has_relevant_faculty_context(
+    profile: dict,
+    evidence: dict,
+) -> bool:
+    """Find relevant faculty context without treating it as proof of programme subject."""
+    source = evidence.get("source_text") or evidence.get("quote") or ""
+    target_fields = profile.get("target_fields") or []
+    return bool(
+        target_fields
+        and re.search(r"\b(?:faculty|school|college)\b", source, re.IGNORECASE)
+        and any(
+            re.search(rf"\b{re.escape(field)}\b", source, re.IGNORECASE)
+            for field in target_fields
+        )
+    )
+
+
+def _assess_education_evidence(
+    requirement: dict,
+    evidence: dict,
+) -> Optional[Tuple[str, str, float]]:
+    """Assess one structured education entry against a degree requirement."""
+    requirement_text = requirement.get("requirement", "")
+    if not _is_education_requirement(requirement_text):
+        return None
+
+    profile = _education_requirement_profile(requirement_text)
+    if evidence.get("evidence_type") == "calculated_experience_duration":
+        documented_months = float(evidence.get("experience_months", 0) or 0)
+        if profile["allows_equivalent_experience"] and documented_months > 0:
+            return (
+                "Partial Match",
+                "equivalent_professional_experience_requires_human_review",
+                50.0,
+            )
+        return "Missing", "no_equivalent_professional_experience_found", 0.0
+
+    if evidence.get("evidence_type") != "education_entry":
+        return None
+
+    level = evidence.get("degree_level", "university_study")
+    completion = evidence.get("completion_status", "unknown")
+    source = evidence.get("source_text") or evidence.get("quote") or ""
+
+    if level == "university_study" and not profile["requires_ongoing"]:
+        try:
+            inferred = (
+                _has_completed_relevant_university_study(source, requirement_text)
+                or _education_entry_has_degree_duration(evidence)
+            )
+        except (NameError, TypeError):
+            inferred = _education_entry_has_degree_duration(evidence)
+        if inferred:
+            level = "bachelor"
+        elif completion == "in_progress" and (
+            "bachelor" in profile["accepted_levels"]
+            or "university_study" in profile["accepted_levels"]
+        ):
+            # The field can be relevant before the programme is completed. Keep
+            # the evidence partial rather than treating an ongoing programme as
+            # a completed degree or as no evidence at all.
+            level = (
+                "bachelor" if "bachelor" in profile["accepted_levels"]
+                else "university_study"
+            )
+        elif (
+            completion == "completed"
+            and _education_entry_has_completed_university_period(evidence)
+            and _education_entry_has_relevant_faculty_context(profile, evidence)
+        ):
+            return "Partial Match", "education_level_not_established", 50.0
+        elif (
+            completion == "completed"
+            and _education_entry_has_completed_university_period(evidence)
+            and not profile.get("target_fields")
+        ):
+            return "Partial Match", "education_level_not_established", 50.0
+        else:
+            return "Missing", "education_level_not_established", 0.0
+
+    degree_ranks = {
+        "associate": 1,
+        "bachelor": 2,
+        "master": 3,
+        "doctorate": 4,
+    }
+    required_ranks = [
+        degree_ranks[item]
+        for item in profile["accepted_levels"]
+        if item in degree_ranks
+    ]
+    level_is_sufficient = (
+        level in profile["accepted_levels"]
+        or (
+            level in degree_ranks
+            and required_ranks
+            and degree_ranks[level] >= min(required_ranks)
+        )
+    )
+    if not level_is_sufficient:
+        return "Missing", "education_level_mismatch", 0.0
+
+    if not _education_entry_field_matches(profile, evidence, requirement_text):
+        return "Missing", "education_field_mismatch", 0.0
+
+    if profile["requires_ongoing"]:
+        if completion != "in_progress":
+            return "Missing", "ongoing_education_not_found", 0.0
+        return "Full Match", "in_progress_degree_matches_ongoing_requirement", 80.0
+
+    if profile["requires_completed"] and completion != "completed":
+        return "Missing", "completed_degree_required", 0.0
+
+    if completion == "completed":
+        if level == "bachelor" and evidence.get("degree_level") == "university_study":
+            return "Full Match", "inferred_bachelor_from_completed_relevant_university_study", 80.0
+        return "Full Match", "education_level_and_field_match", 80.0
+
+    if completion == "in_progress":
+        return "Partial Match", "degree_in_progress_not_yet_completed", 50.0
+    return "Partial Match", "education_completion_unknown", 50.0
+
 
 def _evidence_support_level(requirement_text: str, evidence: dict) -> str:
     """Return direct, contextual, or none using source-grounded task evidence.
@@ -57,13 +374,17 @@ def _evidence_support_level(requirement_text: str, evidence: dict) -> str:
     # A degree is a factual qualification, not an action statement. It can be
     # established by an education entry even when CV extraction classifies the
     # excerpt as ordinary context rather than an action_statement.
+    # Retain a legacy text-only fallback for CVs whose education section cannot
+    # be reconstructed into a structured entry. This covers degree alternatives
+    # and common abbreviations such as BS/BSc as well as a bachelor's title.
     bachelor_requirement = bool(re.search(
-        r"\b(?:bachelor'?s|baccalaureate)\s+degree\b",
+        r"\b(?:bachelor'?s?|baccalaureate|b\.?\s?sc\.?|b\.?\s?s\.?|b\.?\s?a\.?)"
+        r"(?:\s+or\s+(?:master'?s?|m\.?\s?sc\.?|m\.?\s?s\.?|m\.?\s?a\.?))?\s+degree\b",
         requirement,
     ))
     if bachelor_requirement:
         degree_match = re.search(
-            r"\b(?:bachelor(?:'s)?|baccalaureate)\b",
+            r"\b(?:bachelor(?:'s)?|baccalaureate|b\.?\s?sc\.?|b\.?\s?s\.?|b\.?\s?a\.?)\b",
             quote,
         )
         field_clause = re.search(
@@ -101,10 +422,23 @@ def _evidence_support_level(requirement_text: str, evidence: dict) -> str:
             return "contextual"
 
         if _has_completed_relevant_university_study(quote, requirement):
-            # A clearly identified, completed relevant university faculty
-            # programme is accepted as inferred bachelor's-level evidence.
-            # Keep this distinct from an explicitly named degree.
+            # A clearly identified, completed relevant programme is accepted
+            # as inferred bachelor's-level evidence, not an explicit award.
             return "inferred"
+
+        # A faculty name and completed date range provide useful context, but
+        # are not enough to infer the subject of the candidate's actual programme.
+        faculty_field = any(
+            re.search(
+                rf"\b(?:faculty|school|college)\b[^.\n]{{0,100}}\b{re.escape(field)}\b|"
+                rf"\b{re.escape(field)}\b[^.\n]{{0,100}}\b(?:faculty|school|college)\b",
+                quote,
+                re.IGNORECASE,
+            )
+            for field in target_fields
+        )
+        if faculty_field:
+            return "contextual"
         return "none"
 
     if re.search(r"\benglish\b|language proficiency", requirement):
@@ -357,6 +691,10 @@ def _assess_evidence(
         return "Missing", "title_only_not_evidence", 0.0
 
     requirement_text = requirement.get("requirement", "")
+    education_assessment = _assess_education_evidence(requirement, evidence)
+    if education_assessment is not None:
+        return education_assessment
+
     if evidence_type == "calculated_experience_duration":
         minimum_years = _minimum_experience_years(requirement_text)
         if minimum_years is not None and _is_professional_software_experience_requirement(requirement_text):
@@ -665,7 +1003,7 @@ def _assess_requirement_components(
 
     candidate_indices = [
         index for index, item in enumerate(evidence)
-        if item.get("evidence_type") != "heading_or_title"
+        if item.get("evidence_type") not in ("heading_or_title", "education_entry")
     ]
     if not candidate_indices:
         return None
@@ -799,6 +1137,7 @@ def _aggregate_relevant_evidence(
             and evidence[index].get("evidence_type") not in (
                 "heading_or_title",
                 "calculated_experience_duration",
+                "education_entry",
             )
         ),
         key=lambda item: item[1],
