@@ -13,6 +13,65 @@ def _calculate_weighted_match_score(requirement_details: List[dict]) -> float:
     return round(weighted_total / total_weight, 2) if total_weight else 0.0
 
 
+def _aggregate_relevant_evidence(
+    evidence: List[dict],
+    similarities: List[float],
+    min_similarity: float = 0.30,
+    max_passages: int = 4,
+):
+    """Combine relevant CV excerpts as partial-only supporting context."""
+    ranked = sorted(
+        (
+            (index, float(score))
+            for index, score in enumerate(similarities)
+            if score >= min_similarity
+            and evidence[index].get("evidence_type") not in (
+                "heading_or_title",
+                "calculated_experience_duration",
+            )
+        ),
+        key=lambda item: item[1],
+        reverse=True,
+    )
+    selected = []
+    seen = set()
+    for index, score in ranked:
+        item = evidence[index]
+        quote = item.get("quote") or item.get("text") or ""
+        normalized = re.sub(r"\s+", " ", quote.casefold()).strip()
+        if not normalized or normalized in seen:
+            continue
+        seen.add(normalized)
+        selected.append((item, score))
+        if len(selected) >= max_passages:
+            break
+
+    if len(selected) < 2:
+        return None, 0.0
+
+    combined_text = "\n[Separate CV excerpt]\n".join(
+        item.get("quote") or item.get("text") or ""
+        for item, _ in selected
+    )
+    combined_entities = []
+    seen_entities = set()
+    for item, _ in selected:
+        for entity in item.get("entities", []):
+            key = ((entity.get("text") or "").casefold(), (entity.get("type") or "").casefold())
+            if key[0] and key not in seen_entities:
+                seen_entities.add(key)
+                combined_entities.append(entity)
+
+    return ({
+        "label": "Combined relevant CV excerpts",
+        "quote": combined_text,
+        "text": combined_text,
+        "evidence_type": "context_window",
+        "entities": combined_entities,
+        "combined_passages": len(selected),
+    }, max(score for _, score in selected))
+
+
 def _assessment_requirement(req: dict) -> dict:
     """Requirement text used by the evidence rules.
 
@@ -379,3 +438,28 @@ def calculate_hybrid_match_score(job_description: str, cv_text: str) -> dict:
     }
 
 def evaluate_bias(cv_text: str) -> dict:
+    """Run a narrow lexical indicator scan, not a fairness or bias measurement."""
+    text_lower = cv_text.lower()
+    has_photo = bool(re.search(r"\b(photo|picture|fotografie|poza)\b", text_lower))
+    has_marital = bool(re.search(r"\b(married|single|children|family|casatorit|necasatorit|copii)\b", text_lower))
+    warnings = []
+    if has_photo:
+        warnings.append("CV contains photo references (potential visual-bias exposure).")
+    if has_marital:
+        warnings.append("CV contains marital-status or family details.")
+    return {
+        # A clean lexical scan must not be presented as a low-bias outcome.
+        "bias_level": "Not assessed" if not warnings else "Review needed",
+        "indicator_status": (
+            "No configured text indicators detected" if not warnings
+            else "Potential text indicators detected"
+        ),
+        "fairness_assessed": False,
+        "risk_score_factors": len(warnings),
+        "warnings": warnings,
+        "recommendation": (
+            "No configured text indicators were detected. This is not a fairness or disparate-impact result."
+            if not warnings else
+            "Review the flagged personal information and minimize unnecessary data. This scan does not establish disparate impact."
+        )
+    }
