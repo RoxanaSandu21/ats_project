@@ -1,5 +1,6 @@
 import fitz
 import re
+import unicodedata
 from datetime import date
 from typing import Dict, List, Tuple
 from sentence_transformers import SentenceTransformer, util
@@ -33,7 +34,14 @@ JOB_SECTION_HEADING_PATTERN = re.compile(
     r"desired qualifications?|preferred qualifications?|minimum qualifications?|"
     r"required qualifications?|nice[- ]to[- ]have|"
     r"ideal candidate profiles?(?:,\s*talents?)?(?:,\s*and\s*desired qualifications?)?|"
-    r"core functions|what you(?:'|’)ll do|what you bring)\s*[:\-–—]?$",
+    r"core functions|what you(?:'|’)ll do|what you bring|"
+    r"about\s+(?:us|\w+(?:\s+\w+)?)|what we offer|we offer|benefits|perks|compensation|"
+    r"support you(?:'|’)ll have|role overview|key responsibilities|"
+    r"skills\s*(?:&|and)\s*experience|your tasks|diversity\s*(?:&|and)\s*inclusion|"
+    r"oferta noastr\w+(?:\s+what we offer)?|why\s+[^?]{1,40}\?|"
+    r"you can be a perfect match to our team if you have|these should spark your interest|"
+    r"your profile|role and responsibilities)"
+    r"\s*[:\-–—]?$",
     re.IGNORECASE,
 )
 JOB_INTRO_PATTERN = re.compile(
@@ -138,15 +146,29 @@ _INLINE_HEADING_PATTERN = re.compile(
     r"(?<![A-Za-z])("
     r"ideal candidate profiles?(?:,\s*talents?)?(?:,\s*and\s*desired qualifications?)?"
     r"|desired qualifications?|preferred qualifications?|nice[- ]to[- ]have"
-    r"|minimum qualifications?|required qualifications?"
+    r"|minimum qualifications?|required qualifications?|your profile|role and responsibilities"
     r"|(?-i:Experience|Education)"
     r")\s*:",
     re.IGNORECASE,
 )
 
 
+_INLINE_HEADING_NO_COLON = re.compile(
+    r"(?<![A-Za-z])((?-i:About [A-Z]\w+|What We Offer|Benefits|Support You(?:'|’)ll Have|"
+    r"Role Overview|Key Responsibilities|Responsibilities|Skills (?:&|and) Experience|"
+    r"Nice to Have|Required Qualifications|Diversity (?:&|and) Inclusion|Oferta noastră|"
+    r"Your tasks))(?=\s+[A-Z])"
+)
+_INLINE_PHRASE_HEADING = re.compile(
+    r"(you can be a perfect match to our team if you have|these should spark your interest|what we offer|we offer)\s*:",
+    re.IGNORECASE,
+)
+
+
 def _isolate_job_headings(job_description: str) -> str:
-    return _INLINE_HEADING_PATTERN.sub(lambda m: f"\n\n{m.group(1)}:\n\n", job_description)
+    text = _INLINE_HEADING_PATTERN.sub(lambda m: f"\n\n{m.group(1)}:\n\n", job_description)
+    text = _INLINE_PHRASE_HEADING.sub(lambda m: f"\n\n{m.group(1)}:\n\n", text)
+    return _INLINE_HEADING_NO_COLON.sub(lambda m: f"\n\n{m.group(1)}\n\n", text)
 
 
 def _section_for_heading(heading: str):
@@ -154,9 +176,37 @@ def _section_for_heading(heading: str):
     lowered = heading.casefold().strip(" :-–—")
     if re.match(r"(ideal candidate|desired|preferred|nice[- ]to[- ]have|bonus)", lowered):
         return "desired"
-    if re.match(r"(minimum|required|requirements?|qualifications?|responsibilities|core functions)", lowered):
+    # Company description, benefits and role narrative: not candidate requirements.
+    if re.match(
+        r"(about\b|what we offer|we offer|benefits|perks|compensation|support you|"
+        r"role overview|diversity|oferta|why\b)", lowered
+    ):
+        return "employer"
+    if re.match(
+        r"(minimum|required|requirements?|qualifications?|responsibilities|key responsibilities|"
+        r"core functions|skills|your tasks|you can be a perfect match|these should spark|"
+        r"your profile|role and responsibilities)", lowered
+    ):
         return "required"
     return None
+
+
+_INVISIBLE_SEPARATORS = re.compile("[\u200b\u200c\u200d\u2060\ufeff]")
+# Variation selectors and the Unicode "tag" block carry no visible text. They are used to
+# hide data inside text (watermarks, hidden prompts) and broke matching in several job ads.
+_HIDDEN_CODEPOINTS = re.compile("[\ufe00-\ufe0f\U000e0100-\U000e01ef\U000e0000-\U000e007f]")
+
+
+def sanitize_text(text: str) -> str:
+    """Remove hidden characters; zero-width separators become spaces, never glue words."""
+    text = unicodedata.normalize("NFC", text or "")
+    text = _INVISIBLE_SEPARATORS.sub(" ", text)
+    return _HIDDEN_CODEPOINTS.sub("", text)
+
+
+def _fold_diacritics(text: str) -> str:
+    """Iași == Iasi, whatever the keyboard or the comma/cedilla variant of ș/ț."""
+    return "".join(c for c in unicodedata.normalize("NFKD", text) if not unicodedata.combining(c))
 
 
 def extract_text_from_pdf(pdf_path: str) -> str:
@@ -277,6 +327,24 @@ def _is_employer_benefit(text: str) -> bool:
     return any(cue in lowered for cue in EMPLOYER_BENEFIT_CUES)
 
 
+_JOB_METADATA_PATTERN = re.compile(
+    r"^(?:company|department|reports to|compensation|location|salary|job type|employment type|industry)\s*:",
+    re.IGNORECASE,
+)
+_EMPLOYER_VOICE_PATTERN = re.compile(
+    r"^(?:we|our)\b|[,;]\s*(?:and\s+)?we\b|\bour (?:job|mission|vision|company|team|people|culture|goal)\b|"
+    r"\bwe (?:are|have|offer|specialise|specialize|test|simulate|save|blend|innovate|encourage|welcome|"
+    r"support|provide|collaborate|would)\b",
+    re.IGNORECASE,
+)
+_COMPANY_FACT_PATTERN = re.compile(
+    r"\b(?:headquartered in|employees in more than|generated sales of|spin-off in)\b|"
+    r"^(?:a mentor will|the goal is|our goal)\b",
+    re.IGNORECASE,
+)
+_SLOGAN_PATTERN = re.compile(r"^(?:join|ready to|make it yours|own what|your journey)\b", re.IGNORECASE)
+
+
 def _job_exclusion_reason(text: str):
     """Return why a job-ad sentence is not a candidate-scoring criterion."""
     normalized = re.sub(r"\s+", " ", text).strip()
@@ -297,6 +365,18 @@ def _job_exclusion_reason(text: str):
             "High-level role summary; the specific responsibilities and qualifications "
             "are scored separately."
         )
+    if _JOB_METADATA_PATTERN.match(normalized):
+        return "Job metadata (company, department, location, pay); not a candidate capability."
+    if (
+        len(normalized.split()) <= 45  # a long unpunctuated run is a list, not one company sentence
+        and _EMPLOYER_VOICE_PATTERN.search(normalized)
+        and not re.search(r"\b(?:required|degree|years? of experience)\b", lowered)
+    ):
+        return "Employer self-description (first-person company voice); not a candidate requirement."
+    if _COMPANY_FACT_PATTERN.search(lowered):
+        return "Company fact; not a candidate requirement."
+    if normalized.endswith(("?", "!")) or _SLOGAN_PATTERN.match(normalized):
+        return "Question or slogan; not a candidate requirement."
     if _is_employer_benefit(normalized):
         if re.search(r"\b(compensation|salary|pay range)\b", lowered):
             return "Compensation information; it must not affect candidate compatibility."
@@ -357,9 +437,10 @@ def _criterion_type(text: str, category: str) -> str:
 
 
 def _priority(text: str, criterion_type: str, section: str = None) -> Tuple[str, str]:
-    if NICE_TO_HAVE_PATTERN.search(text):
+    outside = re.sub(r"\([^)]*\)", " ", text)
+    if NICE_TO_HAVE_PATTERN.search(outside):
         return "nice_to_have", "explicit wording"
-    if PREFERRED_PATTERN.search(text):
+    if PREFERRED_PATTERN.search(outside):
         return "preferred", "explicit wording"
     if REQUIRED_PATTERN.search(text):
         return "required", "explicit wording"
@@ -415,7 +496,9 @@ def _requirement_group_key(requirement: dict) -> str:
         return "language"
     if re.search(r"\b(work under pressure|pressure|fast[- ]paced)\b", text):
         return "working_under_pressure"
-    if re.search(r"\b(mailbox|ola|slas?|service level agreement)\b", text):
+    if re.search(r"\b(mailbox|olas?|service level agreements?)\b", text) or (
+        re.search(r"\bslas?\b", text) and re.search(r"\b(mailbox|queues?|tickets?|incidents?|requests?)\b", text)
+    ):
         return "service_level_monitoring"
 
     # Explicit incident/request logging stays with service-desk incident work,
@@ -434,7 +517,7 @@ def _requirement_group_key(requirement: dict) -> str:
     # First-contact resolution and room-booking support remain end-user duties.
     if re.search(
         r"\b(end[- ]?users?|point of contact|first[- ]line support|room bookings?|"
-        r"users experiencing|user support|communication|first point of contact)\b",
+        r"users experiencing|user support|first point of contact)\b",
         text,
     ):
         return "end_user_support"
@@ -505,8 +588,11 @@ def _group_job_requirements(requirements: List[dict]) -> List[dict]:
                     seen_entities.add(entity_key)
 
         first = members[0]
-        if key.startswith("standalone:"):
-            label = first["requirement"]
+        if key.startswith("standalone:") or len(members) == 1:
+            label = first["requirement"]  # a single statement keeps its own words
+        elif key == "cross_functional_collaboration":
+            # The old fixed label named Product Management, QA and DevOps in every ad.
+            label = max((item["requirement"] for item in members), key=len)
         else:
             label = _GROUP_LABELS[key]
 
@@ -533,15 +619,26 @@ def _group_job_requirements(requirements: List[dict]) -> List[dict]:
     return grouped
 
 
+_EMPLOYER_ACRONYM_PATTERN = re.compile(
+    r"\b[A-Z][\w&-]+(?:\s+[A-Z][\w&-]+){1,4}\s*\(([A-Z][A-Z0-9]{1,7})\)"
+)
+
+
+def _employer_specific_terms(job_description: str) -> List[str]:
+    """Acronyms the job ad defines for its own product, e.g. 'Sectigo Certificate Manager (SCM)'."""
+    return sorted({match.group(1).casefold() for match in _EMPLOYER_ACRONYM_PATTERN.finditer(job_description)})
+
+
 def extract_job_criteria(job_description: str) -> Tuple[List[dict], List[dict]]:
     """
     Extract assessable candidate criteria and separately retain employer benefits.
     GLiNER provides entity hints; the complete source statement remains visible.
     """
+    job_description = sanitize_text(job_description)
     requirements, excluded, seen = [], [], set()
     section = None
     for sentence in split_into_sentences(_isolate_job_headings(job_description)):
-        normalized = re.sub(r"\s+", " ", sentence).strip()
+        normalized = re.sub(r"\s+", " ", sentence).strip().rstrip(" ;,")
         if JOB_SECTION_HEADING_PATTERN.fullmatch(normalized):
             section = _section_for_heading(normalized) or section
         key = normalized.casefold().strip(" .;:-")
@@ -550,6 +647,12 @@ def extract_job_criteria(job_description: str) -> Tuple[List[dict], List[dict]]:
         seen.add(key)
 
         exclusion_reason = _job_exclusion_reason(normalized)
+        if (
+            not exclusion_reason
+            and section == "employer"
+            and not JOB_SECTION_HEADING_PATTERN.fullmatch(normalized)
+        ):
+            exclusion_reason = "Employer, company, benefits or role-narrative section; not a candidate requirement."
         if exclusion_reason:
             excluded.append({
                 "statement": normalized,
@@ -565,7 +668,8 @@ def extract_job_criteria(job_description: str) -> Tuple[List[dict], List[dict]]:
         explicit_priority = bool(
             REQUIRED_PATTERN.search(normalized) or PREFERRED_PATTERN.search(normalized)
         )
-        has_requirement_signal = bool(entities) or explicit_priority or any(
+        listed_under_requirements = section == "required" and 2 <= len(normalized.split()) <= 40
+        has_requirement_signal = bool(entities) or explicit_priority or listed_under_requirements or any(
             cue in lowered for cue in (
                 "experience", "knowledge", "ability", "proficient",
                 "familiar", "understanding", "communication", "troubleshoot",
@@ -628,7 +732,11 @@ def extract_job_criteria(job_description: str) -> Tuple[List[dict], List[dict]]:
             "source_text": statement,
         })
 
-    return _group_job_requirements(requirements), excluded
+    grouped = _group_job_requirements(requirements)
+    employer_terms = _employer_specific_terms(job_description)
+    for item in grouped:
+        item["employer_terms"] = employer_terms
+    return grouped, excluded
 
 
 def extract_job_requirements(job_description: str) -> List[dict]:
@@ -1281,7 +1389,9 @@ def _evidence_support_level(requirement_text: str, evidence: dict) -> str:
                 )
                 if re.search(rf"\b{re.escape(group)}\b", requirement)
             ]
-            if named_groups and all(
+            if not named_groups:
+                return "direct"  # the ad names no particular teams
+            if all(
                 re.search(rf"\b{re.escape(group)}\b", quote)
                 for group in named_groups
             ):
@@ -1611,9 +1721,16 @@ GENERIC_TECHNICAL_ENTITY_NAMES = {
 }
 
 
+GENERIC_ENTITY_WORDS = frozenset({
+    "design", "development", "developer", "testing", "documentation", "engineering",
+    "implementation", "maintenance", "support", "management", "services", "service",
+    "solutions", "code", "coding", "software", "hardware", "application", "applications",
+})
+
+
 def _normalize_technical_entity(value: str) -> str:
     """Normalize punctuation, versions, common plurals, and REST/RESTful variants."""
-    value = re.sub(r"\s+v?\d+(?:[./]\d+)*$", "", value.casefold().strip())
+    value = re.sub(r"\s+v?\d+(?:[./]\d+)*$", "", _fold_diacritics(value).casefold().strip())
     tokens = re.findall(r"[a-z0-9]+(?:[+#]+)?", value)
     normalized = []
     for token in tokens:
@@ -1623,6 +1740,8 @@ def _normalize_technical_entity(value: str) -> str:
             token = "api"
         elif token.endswith("ies") and len(token) > 4:
             token = token[:-3] + "y"
+        elif len(token) > 3 and token.endswith("s") and not token.endswith(("ss", "us", "is", "os")):
+            token = token[:-1]  # "pipelines" == "pipeline"; applied to both sides
         normalized.append(token)
     return "".join(normalized)
 
@@ -1638,35 +1757,99 @@ def _explicit_technical_entity_matches(requirement: dict, evidence: dict) -> Tup
     required = []
     seen = set()
     generic = {_normalize_technical_entity(item) for item in GENERIC_TECHNICAL_ENTITY_NAMES}
+    employer = {
+        _normalize_technical_entity(term)
+        for term in (requirement.get("employer_terms") or ())
+        if term
+    }
     for entity in requirement.get("entities", []):
         entity_type = (entity.get("type") or "").casefold()
         name = (entity.get("text") or "").strip()
         normalized = _normalize_technical_entity(name)
+        # The employer's own product name (e.g. "SCM") cannot appear in any other
+        # candidate's CV; requiring it would cap every candidate at Partial.
+        if any(term and term in normalized for term in employer):
+            continue
+        # An entity made only of generic words or action verbs ("design", "develop",
+        # "testing") names no technology. Matching it must not prove a criterion on its
+        # own: "HW/SW design" would otherwise satisfy "Design ... backend services".
+        name_tokens = re.findall(r"[a-z0-9]+", name.casefold())
+        if name_tokens and all(
+            _ACTION_CUE_PATTERN.search(token)
+            or token in _EVIDENCE_MATCH_STOP_WORDS
+            or token in GENERIC_ENTITY_WORDS
+            for token in name_tokens
+        ):
+            continue
+        # "X-based ..." spans ("Spring-based application development") name technology X;
+        # the tail never appears next to it in a CV. The literal span is still tried first
+        # (see below); X alone is only a fallback, and only for this pattern, because
+        # stripping words from every entity turned "distributed services" into the very
+        # common word "distributed".
+        fallback = None
+        if "based" in name_tokens and name_tokens.index("based") > 0:
+            head = name_tokens[: name_tokens.index("based")]
+            # "software-based coordination" must not reduce to "software", which is in every CV
+            if not all(
+                _ACTION_CUE_PATTERN.search(t) or t in _EVIDENCE_MATCH_STOP_WORDS or t in GENERIC_ENTITY_WORDS
+                for t in head
+            ):
+                fallback = [_normalize_technical_entity(" ".join(head))]
+        elif "/" in name and len(name_tokens) >= 2:
+            # "TLS/SSL" is written "TLS, and SSL" in running text; "CI/CD pipelines" may be
+            # singular. Every part must still be present.
+            fallback = [_normalize_technical_entity(token) for token in name_tokens]
         if (
             entity_type in TECHNICAL_ENTITY_TYPES
             and normalized
             and normalized not in generic
             and normalized not in seen
         ):
-            required.append((name, normalized))
+            required.append((name, normalized, fallback))
             seen.add(normalized)
 
     if not required:
         return [], []
 
     quote = evidence.get("quote") or evidence.get("text") or ""
-    source_tokens = re.findall(r"[a-z0-9]+(?:[+#]+)?", quote.casefold())
+    source_tokens = re.findall(r"[a-z0-9]+(?:[+#]+)?", _fold_diacritics(quote).casefold())
     source_terms = set()
     for start in range(len(source_tokens)):
         for width in range(1, min(4, len(source_tokens) - start) + 1):
             source_terms.add(_normalize_technical_entity(" ".join(source_tokens[start:start + width])))
 
+    # Single tokens, plus the head of a "...based" token: PDF line wraps often drop the
+    # hyphen ("Linux-\nbased" -> "Linuxbased").
+    single_terms = set()
+    for token in source_tokens:
+        single_terms.add(_normalize_technical_entity(token))
+        if token.endswith("based") and len(token) > 5:
+            single_terms.add(_normalize_technical_entity(token[:-5]))
     matched = [
         original
-        for original, normalized in required
-        if normalized in source_terms
+        for original, normalized, fallback in required
+        if normalized in source_terms or (fallback and all(term in single_terms for term in fallback))
     ]
-    return matched, [original for original, _ in required]
+    # "Familiarity with A, B, C, or D": the job ad accepts any one of them. Named
+    # items on both sides of "or" make the list any-of; "A and B" lists stay all-of.
+    requirement_text = " ".join(
+        [requirement.get("requirement", "")] + list(requirement.get("source_statements") or [])
+    ).casefold()
+    or_match = re.search(r"\bor\b", requirement_text)
+    if or_match and matched and len(required) >= 2:
+        positions = [requirement_text.find(item[0].casefold()) for item in required]
+        after_or = requirement_text[or_match.end():]
+        and_after_or = re.search(r"\band\b", after_or)
+        and_pos = or_match.end() + and_after_or.start() if and_after_or else None
+        # "Jira (or equivalent tool) and AutoCAD": an item after a later "and" is still required.
+        required_after_and = and_pos is not None and any(pos > and_pos for pos in positions)
+        if (
+            any(0 <= pos < or_match.start() for pos in positions)
+            and any(pos > or_match.start() for pos in positions)
+            and not required_after_and
+        ):
+            return matched, list(matched)
+    return matched, [original for original, _, _ in required]
 
 
 _EVIDENCE_MATCH_STOP_WORDS = frozenset({
@@ -1679,10 +1862,22 @@ _EVIDENCE_MATCH_STOP_WORDS = frozenset({
     "modern", "practical", "role", "candidate", "requirement", "requirements",
     "closely", "effectively", "high", "quality", "solution", "solutions",
     "environment", "environments", "working", "work",
+    # Generic head nouns ("source control systems", "testing practices"): the
+    # distinguishing words carry the meaning, the head noun is often omitted in CVs.
+    "system", "systems", "tool", "tools", "practice", "practices",
+    "principle", "principles", "technology", "technologies",
+    "platform", "platforms", "functionality", "ecosystem",
 })
 
+# A stated level such as "fluent" or "C1" is read as covering both spoken and written use.
+FLUENT_IMPLIES_BOTH_MODES = True
+# Short phrases (e.g. a list item such as "certificate authorities") cannot reach a whole-
+# sentence cosine similarity of 0.72 against a long CV bullet, so for them an exact
+# lexical coverage is used instead. Calibrate on the labelled set.
+SHORT_PHRASE_MAX_TOKENS = 6
 
-def _normalize_evidence_match_token(token: str) -> str:
+
+def _stem_once(token: str) -> str:
     """Apply light morphology for comparing ordinary words, not skill aliases."""
     token = token.casefold()
     if token.endswith("ies") and len(token) > 4:
@@ -1706,8 +1901,19 @@ def _normalize_evidence_match_token(token: str) -> str:
     return token
 
 
+def _normalize_evidence_match_token(token: str) -> str:
+    """Stem to a fixed point so singular/plural/-e variants compare equal."""
+    token = token.casefold()
+    for _ in range(3):
+        stemmed = _stem_once(token)
+        if stemmed == token:
+            break
+        token = stemmed
+    return token
+
+
 def _evidence_content_tokens(text: str) -> set:
-    tokens = re.findall(r"[a-z0-9]+", text.casefold())
+    tokens = re.findall(r"[a-z0-9]+", _fold_diacritics(text).casefold())
     return {
         normalized
         for token in tokens
@@ -1717,9 +1923,26 @@ def _evidence_content_tokens(text: str) -> set:
     }
 
 
-def _requirement_evidence_coverage(requirement_text: str, evidence_text: str) -> float:
+def _lexical_reference_text(requirement: dict) -> str:
+    """Single-statement groups are scored against their original sentence.
+
+    A group label such as "Troubleshooting and incident management" replaces the
+    sentence it was built from; word coverage against the label made a near-verbatim
+    CV bullet score 0.33. Multi-statement groups keep the label.
+    """
+    statements = [t for t in (requirement.get("source_statements") or []) if t and t.strip()]
+    if len(statements) == 1:
+        return statements[0]
+    return requirement.get("requirement", "")
+
+
+def _requirement_evidence_coverage(
+    requirement_text: str, evidence_text: str, ignore_terms=()
+) -> float:
     """Measure content-word coverage; semantic similarity alone never suffices."""
     required = _evidence_content_tokens(requirement_text)
+    ignored = {_normalize_evidence_match_token(term) for term in (ignore_terms or ())}
+    required = required - ignored
     available = _evidence_content_tokens(evidence_text)
     if not required:
         return 0.0
@@ -1839,12 +2062,17 @@ def _assess_evidence(
         ).casefold()
 
         if "english" in original_requirement_text or "language proficiency" in requirement_text:
-            speaks = bool(re.search(r"\b(spoken|speaking)\b", quote))
+            speaks = bool(re.search(r"\b(spoken|speaking|verbal|oral)\b", quote))
             writes = bool(re.search(r"\b(written|writing)\b", quote))
             asks_both = (
-                re.search(r"\bspoken\b", original_requirement_text)
-                and re.search(r"\bwritten\b", original_requirement_text)
+                re.search(r"\b(spoken|verbal|oral)\b", original_requirement_text)
+                and re.search(r"\b(written|writing)\b", original_requirement_text)
             )
+            general_level = FLUENT_IMPLIES_BOTH_MODES and bool(re.search(
+                r"\b(native|fluent|bilingual|proficient|advanced|c1|c2)\b", quote
+            ))
+            if asks_both and general_level and not (speaks and writes):
+                return "Full Match", "explicit_general_english_level_covers_both_modes", 80.0
             if asks_both and not (speaks and writes):
                 return "Partial Match", "explicit_english_level_but_modes_not_both_proven", 60.0
             if asks_both and speaks and writes:
@@ -1902,13 +2130,19 @@ def _assess_evidence(
 
     if not required_technical:
         quote_text = evidence.get("quote") or evidence.get("text") or ""
+        reference_text = _lexical_reference_text(requirement)
+        employer_terms = requirement.get("employer_terms") or ()
         lexical_coverage = _requirement_evidence_coverage(
-            requirement.get("requirement", ""), quote_text
+            reference_text, quote_text, employer_terms
         )
+        reference_tokens = _evidence_content_tokens(reference_text) - {
+            _normalize_evidence_match_token(term) for term in employer_terms
+        }
+        short_phrase = 0 < len(reference_tokens) <= SHORT_PHRASE_MAX_TOKENS
         if (
             evidence_type == "action_statement"
-            and similarity >= 0.72
             and lexical_coverage >= 0.80
+            and (similarity >= 0.72 or (short_phrase and lexical_coverage >= 0.99))
         ):
             return "Full Match", "lexical_overlap_in_action_evidence", 80.0
         if similarity >= 0.60 and lexical_coverage >= 0.40:
@@ -1944,6 +2178,20 @@ def _split_requirement_components(requirement_text: str) -> List[str]:
     original = (requirement_text or "").strip()
     text = re.sub(r"\s+", " ", original).strip(" .;:")
     lowered = text.casefold()
+
+    # "... integrations with enterprise systems, certificate authorities, ..." lists
+    # separate integration targets. Score each so partial coverage earns proportional
+    # points instead of one flat Partial.
+    tail = re.search(r"\bintegrations?\s+with\s+(.+)$", text, re.IGNORECASE)
+    if tail and re.search(r",|\band\b", tail.group(1)):
+        items = [
+            item.strip(" .;:-")
+            for item in re.split(r"\s*,\s*(?:and\s+)?|\s+and\s+", tail.group(1))
+        ]
+        items = [item for item in items if item]
+        if 2 <= len(items) <= 5 and all(len(item.split()) <= 5 for item in items):
+            return items
+
     if (
         not text
         or len(text) > 140
@@ -2218,8 +2466,25 @@ def _aggregate_relevant_evidence(
     }, max(score for _, score in selected))
 
 
+def _assessment_requirement(req: dict) -> dict:
+    """Requirement text used by the evidence rules.
+
+    A group built from ONE statement is assessed with that statement, not its short
+    label. The label drops qualifiers that select the right rule: "Troubleshooting and
+    incident management" lost "production environments", so a software engineer's
+    production troubleshooting was judged by the IT help-desk rule and capped at Partial.
+    Groups of several statements keep the label (their members describe different duties).
+    """
+    assessed = dict(req)
+    statements = [t for t in (req.get("source_statements") or []) if t and t.strip()]
+    assessed["requirement"] = statements[0] if len(statements) == 1 else req.get("requirement", "")
+    return assessed
+
+
 def calculate_hybrid_match_score(job_description: str, cv_text: str) -> dict:
     """Group related job duties, retrieve CV evidence, and score with Ollama-compatible weights."""
+    job_description = sanitize_text(job_description)
+    cv_text = sanitize_text(cv_text)
     if not cv_text or not cv_text.strip():
         return {
             "score": 0.0,
@@ -2310,8 +2575,7 @@ def calculate_hybrid_match_score(job_description: str, cv_text: str) -> dict:
         # concatenation of every original sentence. Mixing unrelated phrases
         # (e.g. "video conference" in an incident-logging sentence) can cause
         # an earlier keyword rule to mask the actual capability being assessed.
-        grouped_assessment_requirement = dict(req)
-        grouped_assessment_requirement["requirement"] = req.get("requirement", "")
+        grouped_assessment_requirement = _assessment_requirement(req)
 
         is_duration_requirement = _is_professional_software_experience_requirement(
             req.get("requirement", "")
