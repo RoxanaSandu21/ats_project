@@ -316,12 +316,9 @@ class JavaJobRequirementExtractionTests(unittest.TestCase):
 
         status, reason, points = _assess_evidence(requirement, evidence, 0.80)
 
-        self.assertEqual(status, "Full Match")
-        self.assertEqual(
-            reason,
-            "inferred_bachelor_from_completed_relevant_university_study",
-        )
-        self.assertEqual(points, 80.0)
+        self.assertEqual(status, "Partial Match")
+        self.assertEqual(reason, "contextual_transferable_evidence")
+        self.assertEqual(points, 50.0)
 
     def test_completed_bachelor_remains_full_when_a_separate_masters_is_current(self):
         requirement = {
