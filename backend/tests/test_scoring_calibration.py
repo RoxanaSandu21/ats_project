@@ -516,11 +516,13 @@ class EducationInferenceTests(unittest.TestCase):
             "programme": "Computer Science",
             "institution": "Faculty of Computer Science, Alexandru Ioan Cuza University",
             "source_text": (
-                "Faculty of Computer Science, Alexandru Ioan Cuza University "
+                "Computer Science\n"
+                "Faculty of Computer Science, Alexandru Ioan Cuza University\n"
                 "October 2021 - July 2025"
             ),
             "quote": (
-                "Faculty of Computer Science, Alexandru Ioan Cuza University "
+                "Computer Science\n"
+                "Faculty of Computer Science, Alexandru Ioan Cuza University\n"
                 "October 2021 - July 2025"
             ),
         }
@@ -536,7 +538,7 @@ class EducationInferenceTests(unittest.TestCase):
         )
         self.assertEqual(points, 80.0)
 
-    def test_flattened_roxana_style_cv_matches_bachelor_or_masters_requirement(self):
+    def test_flattened_roxana_style_cv_is_partial_without_a_named_programme(self):
         cv = (
             "Roxana Sandu | Education "
             "Masters in Software Development and Business Information Systems "
@@ -560,7 +562,11 @@ class EducationInferenceTests(unittest.TestCase):
             )
             for entry in entries
         ]
-        self.assertIn(("Full Match", "inferred_bachelor_from_completed_relevant_university_study", 80.0), assessments)
+        self.assertIn(("Partial Match", "education_level_not_established", 50.0), assessments)
+        self.assertNotIn(
+            ("Full Match", "inferred_bachelor_from_completed_relevant_university_study", 80.0),
+            assessments,
+        )
 
     def test_bs_degree_abbreviation_is_recognized(self):
         requirement = "BS Degree in Computer Science or applicable programming area of study."
@@ -591,7 +597,8 @@ class EducationInferenceTests(unittest.TestCase):
             "programme": "Computer Science",
             "institution": "Alexandru Ioan Cuza University",
             "source_text": (
-                "Faculty of Computer Science, Alexandru Ioan Cuza University "
+                "Computer Science\n"
+                "Faculty of Computer Science, Alexandru Ioan Cuza University\n"
                 "October 2021 - July 2025"
             ),
         }
