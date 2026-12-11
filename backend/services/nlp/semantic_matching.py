@@ -52,6 +52,22 @@ def _semantic_entity_overlap(
     best_per_requirement = similarities.max(dim=1).values
     return float(best_per_requirement.mean().item())
 
+TECHNICAL_ENTITY_TYPES = {
+    "technical skill", "software", "tool", "methodology", "language",
+}
+
+# These are generic category words, not named technologies. Excluding them
+# prevents a sentence about "software development" from proving a specific
+# support or engineering capability merely because it contains "software".
+GENERIC_TECHNICAL_ENTITY_NAMES = {
+    "software", "hardware", "technology", "technologies",
+    "application", "applications", "system", "systems",
+    "tool", "tools", "platform", "platforms",
+    "software development", "hardware problems",
+}
+
+
+
 def _normalize_technical_entity(value: str) -> str:
     """Normalize punctuation, versions, common plurals, and REST/RESTful variants."""
     value = re.sub(r"\s+v?\d+(?:[./]\d+)*$", "", value.casefold().strip())
